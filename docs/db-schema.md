@@ -1,0 +1,229 @@
+# J4 DB 구조
+
+- DB: **PostgreSQL** (AWS RDS)
+- 서버: Python **FastAPI**
+- 시간대: 모든 "날짜"는 한국 시간(Asia/Seoul) 기준
+- 사진 파일은 DB가 아니라 **S3**에 저장하고, DB에는 주소(URL)만 적는다
+
+## 한눈에 보기
+
+```mermaid
+erDiagram
+    cafeterias ||--o{ menu_items : "메뉴"
+    cafeterias ||--o{ food_photos : "음식 사진"
+    cafeterias ||--o{ feedbacks : "식당 의견"
+    menu_items ||--o{ sold_outs : "품절 기록"
+
+    cafeterias {
+        int id PK
+        text name
+        text slug UK
+        text pin_hash
+        bool menu_fixed
+        text_array meal_types
+        time close_time
+        smallint_array open_weekdays
+    }
+    menu_items {
+        int id PK
+        int cafeteria_id FK
+        date date "NULL = 매일 같은 고정 메뉴"
+        text meal_type
+        text name
+        int sort_order
+    }
+    sold_outs {
+        int menu_item_id PK
+        date date PK
+        text substitute
+        timestamptz created_at
+    }
+    food_photos {
+        int id PK
+        int cafeteria_id FK
+        date date "NULL = 고정 사진"
+        text meal_type
+        text image_url
+    }
+    feedbacks {
+        int id PK
+        text kind
+        int cafeteria_id FK
+        text meal_type
+        text content
+        text source
+        text status
+        timestamptz created_at
+        timestamptz shown_at
+    }
+    chat_usage {
+        text client_id PK
+        date date PK
+        int count
+    }
+```
+
+### 끼니 구분 (`meal_type`) — 모든 표에서 같은 값을 쓴다
+
+| 값 | 뜻 |
+|---|---|
+| `simple` | 간편식 |
+| `breakfast` | 조식 |
+| `lunch` | 중식 |
+| `dinner` | 석식 |
+
+---
+
+## 1. `cafeterias` — 식당
+
+식당 3곳. 처음에 직접 넣어두고(시드 데이터) 서비스에서는 바꾸지 않는다.
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| id | serial | PK | |
+| name | text | NOT NULL | 교수회관 / 6호관 / 1호관 |
+| slug | text | UNIQUE, NOT NULL | 식당 고유 링크에 들어가는 긴 무작위 문자열. 예: `/owner/k3f9x2...` |
+| pin_hash | text | NOT NULL | PIN 6자리(숫자)를 그대로 저장하지 않고 암호화(bcrypt)해서 저장 |
+| menu_fixed | boolean | NOT NULL, 기본 false | true = 교수회관. 메뉴·사진 등록 화면 없음 |
+| meal_types | text[] | NOT NULL | 이 식당이 하는 끼니. 교수회관은 `{lunch}` |
+| close_time | time | NOT NULL | 운영 종료 시각. 이 시각이 지나면 식당 화면이 "오늘의 학생 피드백"으로 바뀐다 |
+| open_weekdays | smallint[] | NOT NULL | 고정 메뉴(`date = NULL`)를 보여줄 요일. 1=월 … 7=일. 날짜별로 등록한 메뉴에는 쓰지 않는다 (등록 안 한 날 = 메뉴 없음) |
+| pin_fail_count | int | NOT NULL, 기본 0 | PIN 연속 실패 횟수 |
+| pin_locked_until | timestamptz | NULL 허용 | 5번 틀리면 5분 잠금. 잠금이 끝나는 시각 |
+
+> PIN은 6자리라도 경우의 수가 100만 개뿐이다. 잠금이 없으면 프로그램으로 금방 다 맞혀볼 수 있어서 잠금 칸을 둔다.
+
+## 2. `menu_items` — 메뉴
+
+메뉴 한 줄 = 한 행. "12/8 6호관 중식 떡갈비"가 한 행이다.
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| id | serial | PK | |
+| cafeteria_id | int | FK → cafeterias, NOT NULL | |
+| date | date | NULL 허용 | 메뉴 날짜. **NULL이면 매일 나오는 고정 메뉴**(교수회관) |
+| meal_type | text | NOT NULL, 위 4개 값 중 하나 | |
+| name | text | NOT NULL | 메뉴 이름 |
+| sort_order | int | NOT NULL, 기본 0 | 화면에 보이는 순서 |
+
+- 색인(index): `(cafeteria_id, date)` — "이 식당 이 날짜 메뉴"를 빨리 찾기 위해
+- 1호관·6호관이 메뉴를 다시 등록하면, 그 **날짜의 메뉴를 전부 지우고 새로 넣는다** (지워진 메뉴의 품절 기록도 같이 지워짐 → `ON DELETE CASCADE`)
+
+## 3. `sold_outs` — 품절 + 긴급공지
+
+품절 버튼을 누르면 한 행이 생기고, "판매중"으로 되돌리면 그 행을 지운다.
+긴급공지(대체 메뉴)는 품절과 항상 같이 생기므로 따로 표를 만들지 않고 여기에 함께 적는다.
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| menu_item_id | int | PK, FK → menu_items (ON DELETE CASCADE) | |
+| date | date | PK | 품절된 날짜 |
+| substitute | text | NULL 허용 | 대체 메뉴. 예: "콩나물국" (없으면 NULL) |
+| created_at | timestamptz | NOT NULL, 기본 now() | 품절 시각. 학생 화면에 "13:13 떡갈비 품절 → 돈가스 제공"으로 쓰인다 |
+
+**자동 초기화가 따로 필요 없는 이유:** 품절을 "날짜별"로 적기 때문에, 날짜가 바뀌면 오늘 날짜의 품절 기록은 아직 하나도 없다.
+지우는 작업 없이 자연스럽게 깨끗한 상태가 된다. 지난 기록은 테스트 보고서용 자료로 그대로 남는다.
+
+## 4. `food_photos` — 음식 사진
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| id | serial | PK | |
+| cafeteria_id | int | FK → cafeterias, NOT NULL | |
+| date | date | NULL 허용 | 사진 날짜(항상 등록한 날). **NULL이면 고정 사진**(교수회관) |
+| meal_type | text | NOT NULL | 등록 화면에서 고른 버튼 |
+| image_url | text | NOT NULL | S3 주소 |
+| created_at | timestamptz | NOT NULL, 기본 now() | |
+
+- UNIQUE `(cafeteria_id, date, meal_type)` — 한 끼니에 사진 1장. 다시 올리면 **새 사진으로 바꾼다**
+
+## 5. `feedbacks` — 학생 의견 · 서비스 건의
+
+웹(말풍선·건의 화면)과 Claude(MCP `send_feedback`)에서 들어온 의견이 모두 여기에 쌓인다.
+**이 표가 원본**이고, 구글 시트는 관리자가 보고 상태를 고르는 화면이다 (동기화 방법은 `api-spec.md` 참고).
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| id | serial | PK | 구글 시트에서도 이 번호로 행을 찾는다 |
+| kind | text | NOT NULL, `cafeteria` / `service` | 식당 의견 / 서비스 건의 |
+| cafeteria_id | int | FK → cafeterias, NULL 허용 | 식당 의견일 때만 |
+| meal_type | text | NULL 허용 | 말풍선을 누른 사진의 끼니 (있을 때만) |
+| content | text | NOT NULL, 1~1000자 | 의견 내용 |
+| source | text | NOT NULL, `web` / `mcp` | 들어온 경로 |
+| status | text | NOT NULL, 기본 `pending` | `pending` 대기 · `blocked` 차단(욕설) · `held` 보류 · `accepted` 반영 |
+| created_at | timestamptz | NOT NULL, 기본 now() | |
+| reviewed_at | timestamptz | NULL 허용 | 서버가 시트에서 보류/반영 결정을 읽어온 시각 |
+| shown_at | timestamptz | NULL 허용 | 반영된 의견이 식당 화면에 처음 보인 시각. 이 날짜가 지나면 식당 화면에서 빠진다 |
+
+- CHECK: `kind = 'cafeteria'`이면 `cafeteria_id`가 반드시 있어야 한다
+- 욕설·인신공격은 저장할 때 바로 `blocked`로 적는다 (지우지 않고 기록은 남김)
+
+## 6. `chat_usage` — 챗봇 사용 횟수
+
+로그인이 없으므로 브라우저마다 처음 접속할 때 무작위 번호(`client_id`)를 만들어 브라우저에 저장해두고, 그 번호로 하루 사용 횟수를 센다.
+대화 내용은 저장하지 않는다.
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| client_id | text | PK | 브라우저 무작위 번호 (UUID) |
+| date | date | PK | |
+| count | int | NOT NULL, 기본 0 | 오늘 보낸 질문 수. 2를 넘으면 막는다 |
+
+> IP 주소로 세지 않는 이유: 학교 와이파이를 쓰는 학생들은 IP가 같아서, 두 명만 써도 모두 막힌다.
+> 브라우저 번호는 기록을 지우면 다시 쓸 수 있지만, 제한의 목적(비용 관리)에는 충분하다.
+
+---
+
+## 시드 데이터 (처음에 넣어둘 것)
+
+출처: 제주대학교 금주의메뉴 페이지 (2026-12-06 확인)
+- 교수회관: https://www.jejunu.ac.kr/camp/stud/foodmenu/fifthmenu.htm
+- 6호관: https://www.jejunu.ac.kr/camp/stud/foodmenu/fixfirst.htm
+- 1호관: https://www.jejunu.ac.kr/camp/stud/foodmenu/fixmenu.htm
+
+### 식당 (`cafeterias`)
+
+| name | menu_fixed | meal_types | close_time | open_weekdays |
+|---|---|---|---|---|
+| 교수회관 | true | `{lunch}` | 15:00 | `{1,2,3,4,5}` (월~금) |
+| 6호관 | false | `{simple,breakfast,lunch,dinner}` | 19:00 | `{1,2,3,4,5,6,7}` |
+| 1호관 | false | `{breakfast,lunch,dinner}` | 19:00 | `{1,2,3,4,5,6,7}` |
+
+실제 운영 시간 (참고용, DB에는 종료 시각만 저장):
+
+| 식당 | 조식 | 중식 | 석식 |
+|---|---|---|---|
+| 교수회관 (돌담식당) | - | 10:30~15:00 (식권 마감 14:30) | - |
+| 6호관 | 07:30~09:30, 월~토 (일 미운영) · 간편식(천원의 아침밥, 50개 한정) / 일반식 | 11:40~13:30 (토·일 ~13:00) | 17:00~19:00, 매일 |
+| 1호관 | 07:30~09:30 (천원의 아침밥), 일~금 (토 휴무) | 11:00~14:00 | 17:00~19:00 |
+
+- 6호관 홈페이지의 "조식(간편식)" 칸 = `simple`, "조식(일반식)" 칸 = `breakfast`
+- 공휴일 휴무는 반영하지 않는다. 등록된 메뉴가 없는 날은 화면에 메뉴가 안 보이므로 충분하다
+
+### 교수회관 고정 메뉴 (`menu_items`, `date = NULL`, `meal_type = lunch`)
+
+| sort_order | name | 분류 |
+|---|---|---|
+| 1 | 돌담아래순두부 | 돌담 밥상 |
+| 2 | 제주도새기국밥 | 돌담 밥상 |
+| 3 | 장인떡만둣국(고기) | 돌담 밥상 |
+| 4 | 장인떡만둣국(김치) | 돌담 밥상 |
+| 5 | 제주돔베고기국수 | 돌담 국수 |
+| 6 | 들기름비빔국수 | 돌담 국수 |
+
+- 가격은 모두 8,000원 (구성원·조합원 7,000원). 가격은 서비스 기능에 없어서 저장하지 않는다
+- 홈페이지에 "구좌당근비빔밥, 감귤비빔국수, 돌담흑짜장덮밥은 잠시 쉬어 갑니다"라고 되어 있어 넣지 않았다
+- 고정 사진(`food_photos`, `date = NULL`)은 메뉴별 사진이 아니라 끼니별 1장이다 → **교수회관 사진 준비 필요**
+
+### 1호관 상시 메뉴 (`menu_items`, `date = NULL`, `meal_type = lunch`와 `dinner` 각각)
+
+1호관은 매일 바뀌는 "오늘의 정식"(식당이 등록) 외에 항상 파는 "이벤트 식사"가 있다.
+품절이 날 수 있는 메뉴라 고정 메뉴로 넣어둔다. 점심·저녁에 따로 넣는 이유는 점심에 품절돼도 저녁에는 다시 팔 수 있어서다.
+
+소불고기덮밥 · 바사삭등심가츠 · 연어동 · 새우튀김우동 · 얼큰김치우동 · 꼬지어묵우동 · 새우튀김 · 치킨가라아게
+
+- 홈페이지의 "정식" 구성(예: 소불고기 정식)은 같은 메뉴의 세트라 따로 넣지 않는다
+
+### 그 밖에
+
+- 각 식당의 slug와 PIN(6자리)은 시드할 때 만들어 식당에 전달한다
