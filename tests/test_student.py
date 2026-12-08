@@ -1,0 +1,80 @@
+import os
+
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///azik_test")
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.db import connect, init_schema
+from app.main import app
+from app.seed import seed
+
+MON, TUE, SAT = "2026-12-07", "2026-12-08", "2026-12-12"
+
+
+@pytest.fixture(scope="module")
+def client():
+    with connect() as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+    init_schema()
+    with connect() as conn:
+        seed(conn)
+        ids = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM cafeterias")}
+        six, one = ids["6호관"], ids["1호관"]
+        # 6호관 화요일 점심 메뉴 2개, 떡갈비는 화요일에 품절
+        tteok = conn.execute(
+            "INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, 'lunch', '떡갈비', 1) RETURNING id",
+            (six, TUE),
+        ).fetchone()["id"]
+        conn.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, 'lunch', '소고기무국', 2)", (six, TUE))
+        conn.execute("INSERT INTO sold_outs (menu_item_id, date, substitute) VALUES (%s, %s, '돈가스')", (tteok, TUE))
+        conn.execute("INSERT INTO food_photos (cafeteria_id, date, meal_type, image_url) VALUES (%s, %s, 'lunch', 'https://x/6.jpg')", (six, TUE))
+        # 1호관 화요일 점심 정식 1개 (상시 메뉴보다 앞에 나와야 함)
+        conn.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name) VALUES (%s, %s, 'lunch', '제육정식')", (one, TUE))
+    with TestClient(app) as c:
+        yield c
+
+
+def meals_of(body, name, day=0):
+    caf = next(c for c in body["days"][day]["cafeterias"] if c["name"] == name)
+    return {m["meal_type"]: m for m in caf["meals"]}
+
+
+def test_cafeterias(client):
+    body = client.get("/api/cafeterias").json()
+    assert [c["name"] for c in body] == ["교수회관", "6호관", "1호관"]
+    assert body[0] == {"id": body[0]["id"], "name": "교수회관", "menu_fixed": True, "meal_types": ["lunch"],
+                       "close_time": "15:00", "open_weekdays": [1, 2, 3, 4, 5]}
+
+
+def test_fixed_menu_only_on_open_weekdays(client):
+    weekday = meals_of(client.get("/api/menus", params={"date": MON}).json(), "교수회관")
+    assert len(weekday["lunch"]["items"]) == 6
+    assert meals_of(client.get("/api/menus", params={"date": SAT}).json(), "교수회관") == {}
+
+
+def test_dated_menu_with_sold_out_and_photo(client):
+    lunch = meals_of(client.get("/api/menus", params={"date": TUE}).json(), "6호관")["lunch"]
+    assert lunch["photo_url"] == "https://x/6.jpg"
+    tteok, soup = lunch["items"]
+    assert (tteok["name"], tteok["sold_out"]["substitute"]) == ("떡갈비", "돈가스")
+    assert tteok["sold_out"]["at"].endswith("+09:00")
+    assert soup == {"id": soup["id"], "name": "소고기무국", "sold_out": None}
+
+
+def test_dated_items_come_before_fixed_items(client):
+    lunch = meals_of(client.get("/api/menus", params={"date": TUE}).json(), "1호관")["lunch"]
+    assert [i["name"] for i in lunch["items"]][:2] == ["제육정식", "소불고기덮밥"]
+
+
+def test_range_and_filters(client):
+    body = client.get("/api/menus", params={"from": MON, "to": TUE, "cafeteria_id": 1, "meal_type": "lunch"}).json()
+    assert [d["date"] for d in body["days"]] == [MON, TUE]
+    assert [c["name"] for c in body["days"][0]["cafeterias"]] == ["교수회관"]
+
+
+def test_bad_ranges(client):
+    assert client.get("/api/menus", params={"from": MON}).status_code == 400
+    assert client.get("/api/menus", params={"from": "2026-12-01", "to": "2026-12-15"}).status_code == 400
+    assert client.get("/api/menus", params={"from": TUE, "to": MON}).status_code == 400
+    assert client.get("/api/menus", params={"meal_type": "brunch"}).status_code == 422
