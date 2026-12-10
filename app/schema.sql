@@ -61,3 +61,17 @@ CREATE TABLE IF NOT EXISTS chat_usage (
     count     int NOT NULL DEFAULT 0,
     PRIMARY KEY (client_id, date)
 );
+
+-- 끼니별 운영 시간·가격 (#11). 요일마다 시간이 다르면 줄을 나눈다 (6호관 점심: 평일 ~13:30, 주말 ~13:00)
+CREATE TABLE IF NOT EXISTS meal_hours (
+    cafeteria_id int NOT NULL REFERENCES cafeterias,
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    weekdays     smallint[] NOT NULL,  -- 1=월 … 7=일
+    open_time    time NOT NULL,
+    close_time   time NOT NULL,
+    price_label  text  -- "6,000원", "8,000원 (구성원 7,000원)"
+);
+
+-- 이미 만들어진 표에 나중에 더한 칸 (CREATE TABLE IF NOT EXISTS는 있는 표를 건드리지 않아서 따로 더한다)
+ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS location text;
+ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS corner text;  -- 교수회관 "돌담 밥상" / "돌담 국수"

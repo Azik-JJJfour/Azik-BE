@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from app import gemini, sheets
-from app.db import get_db, today
+from app.db import MEAL_HOURS_SQL, get_db, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
 SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
@@ -54,15 +54,15 @@ class Login(BaseModel):
     pin: str
 
 
-@router.post("/login")
-def login(body: Login, db=Depends(get_db)):
-    # FOR UPDATE: 같은 식당에 동시에 들어온 시도가 실패 횟수를 덮어쓰지 않게 줄 세운다
-    c = db.execute("SELECT *, pin_locked_until > now() AS locked FROM cafeterias WHERE slug = %s FOR UPDATE", (body.slug,)).fetchone()
-    if not c:
-        raise HTTPException(404, "없는 식당 링크입니다.")
+# FOR UPDATE: 같은 식당에 동시에 들어온 시도가 실패 횟수를 덮어쓰지 않게 줄 세운다
+PIN_ROW_SQL = f"SELECT *, pin_locked_until > now() AS locked, {MEAL_HOURS_SQL} FROM cafeterias WHERE {{}} = %s FOR UPDATE"
+
+
+def _check_pin(db, c, pin: str):
+    """잠겨 있으면 429, PIN이 틀리면 실패 횟수를 올리고 401. 5번 틀리면 5분 잠근다. c는 PIN_ROW_SQL로 읽은 식당."""
     if c["locked"]:
         raise HTTPException(429, f"PIN을 {MAX_FAILS}번 틀려서 잠겼어요. {LOCK_MINUTES}분 뒤에 다시 해 주세요.")
-    if not bcrypt.checkpw(body.pin.encode(), c["pin_hash"].encode()):
+    if not bcrypt.checkpw(pin.encode(), c["pin_hash"].encode()):
         fails = c["pin_fail_count"] + 1
         if fails >= MAX_FAILS:
             db.execute("UPDATE cafeterias SET pin_fail_count = 0, pin_locked_until = now() + make_interval(mins => %s) WHERE id = %s",
@@ -72,10 +72,43 @@ def login(body: Login, db=Depends(get_db)):
         db.commit()  # 아래 예외로 되돌려지지 않게 먼저 저장
         raise HTTPException(401, "PIN이 올바르지 않습니다.")
     db.execute("UPDATE cafeterias SET pin_fail_count = 0 WHERE id = %s", (c["id"],))
+
+
+@router.post("/login")
+def login(body: Login, db=Depends(get_db)):
+    c = db.execute(PIN_ROW_SQL.format("slug"), (body.slug,)).fetchone()
+    if not c:
+        raise HTTPException(404, "없는 식당 링크입니다.")
+    _check_pin(db, c, body.pin)
     return {
         "token": make_token(c["id"]),
-        "cafeteria": {k: c[k] for k in ("id", "name", "menu_fixed", "meal_types")} | {"close_time": c["close_time"].strftime("%H:%M")},
+        "cafeteria": {k: c[k] for k in ("id", "name", "menu_fixed", "meal_types", "location", "meal_hours")}
+                     | {"close_time": c["close_time"].strftime("%H:%M")},
     }
+
+
+@router.get("/cafeterias/{slug}")
+def cafeteria_name(slug: str, db=Depends(get_db)):
+    """로그인 화면에 "6호관 식당"처럼 보여줄 이름만 돌려준다."""
+    c = db.execute("SELECT name FROM cafeterias WHERE slug = %s", (slug,)).fetchone()
+    if not c:
+        raise HTTPException(404, "없는 식당 링크입니다.")
+    return c
+
+
+class PinChange(BaseModel):
+    current_pin: str
+    new_pin: str = Field(pattern=r"^[0-9]{6}$")
+
+
+@router.put("/pin", status_code=204)
+def change_pin(body: PinChange, cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+    # ponytail: 이미 로그인한 다른 기기의 토큰은 그대로 쓸 수 있다. 바꾸면 모두 로그아웃돼야 하면 토큰에 PIN 버전을 넣는다
+    c = db.execute(PIN_ROW_SQL.format("id"), (cafeteria["id"],)).fetchone()
+    _check_pin(db, c, body.current_pin)
+    new_hash = bcrypt.hashpw(body.new_pin.encode(), bcrypt.gensalt()).decode()
+    db.execute("UPDATE cafeterias SET pin_hash = %s WHERE id = %s", (new_hash, c["id"]))
+    return Response(status_code=204)
 
 
 def _my_item(db, cafeteria, menu_item_id):
