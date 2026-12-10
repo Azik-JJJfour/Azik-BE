@@ -7,7 +7,8 @@ import time
 from datetime import date
 
 import bcrypt
-from fastapi import APIRouter, Depends, HTTPException, Response
+import boto3
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -17,6 +18,10 @@ from app.db import get_db, today
 SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 TOKEN_DAYS = 30
 MAX_FAILS, LOCK_MINUTES = 5, 5
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+# 사진 창고(S3). 접속 키는 boto3가 AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY 환경변수에서 알아서 읽는다
+S3_BUCKET = os.environ.get("S3_BUCKET")
+AWS_REGION = os.environ.get("AWS_REGION", "ap-northeast-2")
 
 router = APIRouter(prefix="/api/owner")
 
@@ -127,3 +132,39 @@ def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=Depends(get
         db.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, %s, %s, %s)",
                    (cafeteria["id"], i.date, i.meal_type, i.name, order))
     return {"dates": dates}
+
+
+def put_photo(key: str, data: bytes, content_type: str) -> str:
+    """S3에 사진을 올리고 누구나 볼 수 있는 주소를 돌려준다."""
+    if not S3_BUCKET:
+        raise HTTPException(503, "사진 저장소가 설정되지 않았습니다.")
+    boto3.client("s3", region_name=AWS_REGION).put_object(Bucket=S3_BUCKET, Key=key, Body=data, ContentType=content_type)
+    return f"https://{S3_BUCKET}.s3.{AWS_REGION}.amazonaws.com/{key}"
+
+
+@router.post("/photos", status_code=201)
+def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+    if cafeteria["menu_fixed"]:
+        raise HTTPException(403, "고정 메뉴 식당은 사진을 등록하지 않습니다.")
+    if meal_type not in cafeteria["meal_types"]:
+        raise HTTPException(400, f"이 식당에 없는 끼니입니다: {meal_type}")
+    data = image.file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "사진은 10MB까지 올릴 수 있습니다.")
+    # 파일 이름이 아니라 실제 내용의 첫 바이트로 종류를 확인한다
+    if data.startswith(b"\xff\xd8\xff"):
+        ext, content_type = "jpg", "image/jpeg"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext, content_type = "png", "image/png"
+    else:
+        raise HTTPException(400, "jpg 또는 png 사진만 올릴 수 있습니다.")
+    day = today()
+    # 무작위 꼬리를 붙여 사진을 바꾸면 주소도 바뀌게 한다 (휴대폰이 예전 사진을 기억해 두고 보여주지 않도록)
+    # ponytail: 바뀐 옛 사진은 S3에 남는다. 저장 비용이 신경 쓰이면 S3 수명 주기 규칙으로 지운다
+    url = put_photo(f"photos/{cafeteria['id']}/{day}-{meal_type}-{secrets.token_hex(4)}.{ext}", data, content_type)
+    db.execute(
+        """INSERT INTO food_photos (cafeteria_id, date, meal_type, image_url) VALUES (%s, %s, %s, %s)
+           ON CONFLICT (cafeteria_id, date, meal_type) DO UPDATE SET image_url = EXCLUDED.image_url, created_at = now()""",
+        (cafeteria["id"], day, meal_type, url),
+    )
+    return {"meal_type": meal_type, "photo_url": url}

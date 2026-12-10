@@ -163,3 +163,49 @@ def test_feedback_validation(ctx):
     assert c.post("/api/feedbacks", json={**base, "cafeteria_id": 9999}).status_code == 404
     assert c.post("/api/feedbacks", json={**base, "cafeteria_id": 1, "content": ""}).status_code == 422
     assert c.post("/api/feedbacks", json={**base, "cafeteria_id": 1, "content": "가" * 1001}).status_code == 422
+
+
+# ---------- 음식 사진 ----------
+
+JPG = b"\xff\xd8\xff\xe0" + b"0" * 100
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 100
+
+
+@pytest.fixture
+def fake_s3(monkeypatch):
+    uploaded = []
+
+    def put(key, data, content_type):
+        uploaded.append((key, content_type))
+        return f"https://fake-s3/{key}"
+
+    monkeypatch.setattr("app.owner.put_photo", put)
+    return uploaded
+
+
+def upload(c, caf, data, meal="lunch", name="a.jpg"):
+    return c.post("/api/owner/photos", data={"meal_type": meal}, files={"image": (name, data)}, headers=caf["auth"])
+
+
+def test_photo_upload_and_replace(ctx, fake_s3):
+    c, cafs = ctx
+    six = cafs["6호관"]
+    r = upload(c, six, JPG)
+    assert r.status_code == 201
+    assert r.json()["meal_type"] == "lunch"
+    assert fake_s3[0][1] == "image/jpeg"
+    # 같은 끼니에 다시 올리면 새 사진으로 바뀐다
+    r2 = upload(c, six, PNG, name="b.png")
+    assert fake_s3[1][1] == "image/png"
+    body = c.get("/api/menus", params={"cafeteria_id": six["id"]}).json()
+    lunch = next(m for m in body["days"][0]["cafeterias"][0]["meals"] if m["meal_type"] == "lunch")
+    assert lunch["photo_url"] == r2.json()["photo_url"] != r.json()["photo_url"]
+
+
+def test_photo_rules(ctx, fake_s3):
+    c, cafs = ctx
+    assert upload(c, cafs["교수회관"], JPG).status_code == 403
+    assert upload(c, cafs["1호관"], JPG, meal="simple").status_code == 400  # 1호관은 간편식 없음
+    assert upload(c, cafs["6호관"], b"GIF89a" + b"0" * 100).status_code == 400  # jpg/png만
+    assert upload(c, cafs["6호관"], JPG + b"0" * (10 * 1024 * 1024)).status_code == 413  # 10MB 초과
+    assert fake_s3 == []
