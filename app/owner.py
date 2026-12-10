@@ -168,3 +168,16 @@ def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=
         (cafeteria["id"], day, meal_type, url),
     )
     return {"meal_type": meal_type, "photo_url": url}
+
+
+@router.get("/feedbacks")
+def my_feedbacks(cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+    """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 오늘 처음 본 것."""
+    # TODO(#5): 구글 시트 상태 칸을 읽어 status를 고치는 동기화를 여기 앞에 붙인다
+    mine = "cafeteria_id = %(cid)s AND kind = 'cafeteria' AND status = 'accepted'"
+    p = {"cid": cafeteria["id"], "today": today()}
+    db.execute(f"UPDATE feedbacks SET shown_at = now() WHERE {mine} AND shown_at IS NULL", p)
+    # DB 시간대가 한국 시간이라 shown_at::date가 한국 날짜다
+    return db.execute(
+        f"SELECT id, meal_type, content, created_at FROM feedbacks WHERE {mine} AND shown_at::date = %(today)s ORDER BY created_at, id", p
+    ).fetchall()

@@ -209,3 +209,31 @@ def test_photo_rules(ctx, fake_s3):
     assert upload(c, cafs["6호관"], b"GIF89a" + b"0" * 100).status_code == 400  # jpg/png만
     assert upload(c, cafs["6호관"], JPG + b"0" * (10 * 1024 * 1024)).status_code == 413  # 10MB 초과
     assert fake_s3 == []
+
+
+# ---------- 오늘의 학생 피드백 ----------
+
+def test_owner_feedbacks_shows_accepted_once_a_day(ctx):
+    c, cafs = ctx
+    six, one = cafs["6호관"]["id"], cafs["1호관"]["id"]
+    with connect() as conn:
+        def add(cid, content, status, shown_at=None):
+            conn.execute("""INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status, shown_at)
+                            VALUES ('cafeteria', %s, 'lunch', %s, 'web', %s, %s)""", (cid, content, status, shown_at))
+        add(six, "반영됨", "accepted")
+        add(six, "대기중", "pending")
+        add(six, "보류됨", "held")
+        add(six, "어제 본 것", "accepted", "2026-01-01 12:00+09")
+        add(one, "남의 식당", "accepted")
+
+    def contents():
+        r = c.get("/api/owner/feedbacks", headers=cafs["6호관"]["auth"])
+        assert r.status_code == 200
+        return [f["content"] for f in r.json()]
+
+    assert contents() == ["반영됨"]
+    assert contents() == ["반영됨"]  # 같은 날 다시 열어도 보인다
+    with connect() as conn:  # 다음 날이 된 것처럼 본 시각을 어제로 옮긴다
+        conn.execute("UPDATE feedbacks SET shown_at = shown_at - interval '1 day' WHERE content = '반영됨'")
+    assert contents() == []
+    assert c.get("/api/owner/feedbacks").status_code == 401
