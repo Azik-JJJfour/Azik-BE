@@ -49,8 +49,17 @@ def test_login_returns_token_and_cafeteria(ctx):
     six = cafs["6호관"]
     r = c.post("/api/owner/login", json={"slug": six["slug"], "pin": six["pin"]})
     assert r.status_code == 200
-    assert r.json()["cafeteria"] == {"id": six["id"], "name": "6호관", "menu_fixed": False,
-                                     "meal_types": ["simple", "breakfast", "lunch", "dinner"], "close_time": "19:00"}
+    caf = r.json()["cafeteria"]
+    assert {k: caf[k] for k in ("id", "name", "menu_fixed", "meal_types", "close_time", "location")} == {
+        "id": six["id"], "name": "6호관", "menu_fixed": False,
+        "meal_types": ["simple", "breakfast", "lunch", "dinner"], "close_time": "19:00", "location": "기숙사 6호관 지하 1층"}
+    assert caf["meal_hours"] == c.get("/api/cafeterias").json()[1]["meal_hours"]
+
+
+def test_cafeteria_name_by_slug(ctx):
+    c, cafs = ctx
+    assert c.get(f"/api/owner/cafeterias/{cafs['6호관']['slug']}").json() == {"name": "6호관"}
+    assert c.get("/api/owner/cafeterias/nope").status_code == 404
 
 
 def test_login_unknown_slug(ctx):
@@ -70,6 +79,26 @@ def test_login_locks_after_five_failures(ctx):
     with connect() as conn:
         conn.execute("UPDATE cafeterias SET pin_locked_until = now() - interval '1 second' WHERE id = %s", (one["id"],))
     assert c.post("/api/owner/login", json={"slug": one["slug"], "pin": one["pin"]}).status_code == 200
+
+
+def test_change_pin(ctx):
+    c, cafs = ctx
+    prof = cafs["교수회관"]
+    wrong = "999999" if prof["pin"] != "999999" else "000000"
+    put = lambda cur, new, **kw: c.put("/api/owner/pin", json={"current_pin": cur, "new_pin": new}, **kw)
+    assert put(prof["pin"], "123456").status_code == 401  # 로그인 필요
+    assert put(prof["pin"], "12345", headers=prof["auth"]).status_code == 422  # 6자리 숫자만
+    assert put(prof["pin"], "12345a", headers=prof["auth"]).status_code == 422
+    for _ in range(5):
+        assert put(wrong, "123456", headers=prof["auth"]).status_code == 401
+    assert put(prof["pin"], "123456", headers=prof["auth"]).status_code == 429  # 로그인과 같이 잠긴다
+    with connect() as conn:
+        conn.execute("UPDATE cafeterias SET pin_locked_until = NULL WHERE id = %s", (prof["id"],))
+
+    assert put(prof["pin"], "123456", headers=prof["auth"]).status_code == 204
+    assert c.post("/api/owner/login", json={"slug": prof["slug"], "pin": prof["pin"]}).status_code == 401
+    assert c.post("/api/owner/login", json={"slug": prof["slug"], "pin": "123456"}).status_code == 200
+    assert put("123456", prof["pin"], headers=prof["auth"]).status_code == 204  # 다른 테스트를 위해 되돌린다
 
 
 def test_owner_api_needs_valid_token(ctx):

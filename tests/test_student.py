@@ -44,7 +44,22 @@ def test_cafeterias(client):
     body = client.get("/api/cafeterias").json()
     assert [c["name"] for c in body] == ["교수회관", "6호관", "1호관"]
     assert body[0] == {"id": body[0]["id"], "name": "교수회관", "menu_fixed": True, "meal_types": ["lunch"],
-                       "close_time": "15:00", "open_weekdays": [1, 2, 3, 4, 5]}
+                       "close_time": "15:00", "open_weekdays": [1, 2, 3, 4, 5], "location": "교수회관",
+                       "meal_hours": [{"meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00",
+                                       "price_label": "8,000원 (구성원 7,000원)"}]}
+    # 6호관 점심은 주말에 일찍 끝나서 두 줄, 끼니 순서대로
+    six = body[1]["meal_hours"]
+    assert [h["meal_type"] for h in six] == ["simple", "breakfast", "lunch", "lunch", "dinner"]
+    assert [(h["weekdays"], h["close"]) for h in six if h["meal_type"] == "lunch"] == [([1, 2, 3, 4, 5], "13:30"), ([6, 7], "13:00")]
+
+
+def test_seed_again_fills_details_without_duplicates(client):
+    with connect() as conn:
+        conn.execute("UPDATE cafeterias SET location = NULL")
+        assert seed(conn) == []  # 식당은 다시 만들지 않는다
+    body = client.get("/api/cafeterias").json()
+    assert body[1]["location"] == "기숙사 6호관 지하 1층"
+    assert len(body[1]["meal_hours"]) == 5
 
 
 def test_fixed_menu_only_on_open_weekdays(client):
@@ -56,10 +71,17 @@ def test_fixed_menu_only_on_open_weekdays(client):
 def test_dated_menu_with_sold_out_and_photo(client):
     lunch = meals_of(client.get("/api/menus", params={"date": TUE}).json(), "6호관")["lunch"]
     assert lunch["photo_url"] == "https://x/6.jpg"
+    assert lunch["photo_uploaded_at"].endswith("+09:00")
+    assert meals_of(client.get("/api/menus", params={"date": TUE}).json(), "1호관")["lunch"]["photo_uploaded_at"] is None
     tteok, soup = lunch["items"]
     assert (tteok["name"], tteok["sold_out"]["substitute"]) == ("떡갈비", "돈가스")
     assert tteok["sold_out"]["at"].endswith("+09:00")
-    assert soup == {"id": soup["id"], "name": "소고기무국", "sold_out": None}
+    assert soup == {"id": soup["id"], "name": "소고기무국", "corner": None, "sold_out": None}
+
+
+def test_fixed_menu_corners(client):
+    items = meals_of(client.get("/api/menus", params={"date": MON}).json(), "교수회관")["lunch"]["items"]
+    assert [i["corner"] for i in items] == ["돌담 밥상"] * 4 + ["돌담 국수"] * 2
 
 
 def test_dated_items_come_before_fixed_items(client):
