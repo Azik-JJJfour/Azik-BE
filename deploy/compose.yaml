@@ -1,0 +1,46 @@
+# 서버(/opt/azik)에서 DB·백엔드·MCP·Caddy를 함께 띄운다. 쓰는 법은 README.md
+name: azik
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    env_file: /opt/azik/db.env
+    volumes: [pgdata:/var/lib/postgresql/data]
+    logging: &log { driver: local }
+    healthcheck:
+      test: [CMD, pg_isready, -U, azik]
+      interval: 10s
+      retries: 5
+
+  be:
+    build: ..
+    restart: unless-stopped
+    env_file: /opt/azik/be.env
+    environment:
+      DATABASE_URL: postgresql://azik:${POSTGRES_PASSWORD:?db.env 를 --env-file 로 주세요}@db/azik
+    volumes: [/opt/azik/secrets:/secrets:ro]
+    depends_on: { db: { condition: service_healthy } }
+    logging: *log
+
+  mcp:
+    build: ../../Azik-MCP
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://be:8000
+    depends_on: [be]
+    logging: *log
+
+  # 밖에서 들어오는 문은 여기 하나뿐이다. HTTPS 인증서도 알아서 받고 갱신한다
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    env_file: /opt/azik/site.env
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data"]
+    depends_on: [be, mcp]
+    logging: *log
+
+volumes:
+  pgdata:
+  caddy_data:  # 인증서. 지우면 다시 받아야 하고 자주 받으면 발급이 막힌다
