@@ -2,9 +2,12 @@ from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Literal
 
+import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field, model_validator
 
 from app.db import get_db, init_schema, today
+from app.owner import router as owner_router
 
 MealType = Literal["simple", "breakfast", "lunch", "dinner"]
 
@@ -16,6 +19,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="J4 API", lifespan=lifespan)
+app.include_router(owner_router)
 
 
 @app.get("/api/cafeterias")
@@ -93,3 +97,30 @@ def get_menus(
         days.append({"date": d, "cafeterias": out})
         d += timedelta(days=1)
     return {"days": days}
+
+
+class Feedback(BaseModel):
+    kind: Literal["cafeteria", "service"]
+    cafeteria_id: int | None = None
+    meal_type: MealType | None = None
+    content: str = Field(min_length=1, max_length=1000)
+    source: Literal["web", "mcp"]
+
+    @model_validator(mode="after")
+    def cafeteria_needs_id(self):
+        if self.kind == "cafeteria" and self.cafeteria_id is None:
+            raise ValueError("식당 의견에는 cafeteria_id가 필요합니다.")
+        return self
+
+
+@app.post("/api/feedbacks", status_code=201)
+def create_feedback(body: Feedback, db=Depends(get_db)):
+    # 욕설 필터와 구글 시트 연동은 #5에서 붙인다. 지금은 모두 pending으로 저장
+    try:
+        return db.execute(
+            """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source)
+               VALUES (%(kind)s, %(cafeteria_id)s, %(meal_type)s, %(content)s, %(source)s) RETURNING id, status""",
+            body.model_dump(),
+        ).fetchone()
+    except psycopg.errors.ForeignKeyViolation:
+        raise HTTPException(404, "없는 식당입니다.")
