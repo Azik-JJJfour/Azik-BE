@@ -261,6 +261,42 @@ def test_feedback_filter(ctx, ai):
     assert r.status_code == 201 and status_of(r.json()["id"]) == "pending"
 
 
+# ---------- 구글 시트 ----------
+
+def test_sheet_sync(ctx, ai, sheet):
+    c, cafs = ctx
+    six = cafs["6호관"]
+    ai.answer = gemini._Verdict(abusive=False)
+    fid = c.post("/api/feedbacks", json={"kind": "cafeteria", "cafeteria_id": six["id"], "meal_type": "lunch", "content": "=1+1 맛있어요", "source": "web"}).json()["id"]
+    ai.answer = gemini._Verdict(abusive=True)
+    bad = c.post("/api/feedbacks", json={"kind": "service", "content": "욕", "source": "mcp"}).json()["id"]
+    assert [r[:1] + r[2:] for r in sheet.rows] == [
+        [fid, "식당", "6호관", "중식", "=1+1 맛있어요", "web", "대기"],
+        [bad, "서비스", "", "", "욕", "mcp", "차단"],
+    ]
+    assert sheet.params["valueInputOption"] == "RAW"  # =로 시작해도 수식으로 실행하지 않는다
+
+    def mine():
+        return [f["id"] for f in c.get("/api/owner/feedbacks", headers=six["auth"]).json()]
+
+    assert fid not in mine()
+    sheet.rows[0][7] = "반영"  # 관리자가 시트에서 반영으로 바꿈
+    sheet.rows[1][7] = "아무말"  # 모르는 상태는 무시
+    assert fid in mine()
+    with connect() as conn:
+        assert conn.execute("SELECT reviewed_at FROM feedbacks WHERE id = %s", (fid,)).fetchone()["reviewed_at"]
+    assert status_of(bad) == "blocked"
+
+    sheet.down = True  # 시트가 안 돼도 의견 저장과 피드백 화면은 된다
+    lost = c.post("/api/feedbacks", json={"kind": "service", "content": "건의", "source": "web"})
+    assert lost.status_code == 201 and fid in mine()
+    sheet.down = False
+    with connect() as conn:
+        conn.execute("UPDATE feedbacks SET created_at = created_at - interval '2 minutes' WHERE id = %s", (lost.json()["id"],))
+    mine()  # 다음 동기화 때 시트에 빠진 줄을 다시 넣는다
+    assert [r[0] for r in sheet.rows].count(lost.json()["id"]) == 1
+
+
 # ---------- 메뉴판 → 메뉴 초안 ----------
 
 def test_menu_parse(ctx, ai):

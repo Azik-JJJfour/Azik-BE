@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
-from app import gemini
+from app import gemini, sheets
 from app.db import get_db, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
@@ -195,7 +195,7 @@ def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=
 @router.get("/feedbacks")
 def my_feedbacks(cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
     """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 오늘 처음 본 것."""
-    # TODO(#5): 구글 시트 상태 칸을 읽어 status를 고치는 동기화를 여기 앞에 붙인다
+    sheets.sync(db)
     mine = "cafeteria_id = %(cid)s AND kind = 'cafeteria' AND status = 'accepted'"
     p = {"cid": cafeteria["id"], "today": today()}
     db.execute(f"UPDATE feedbacks SET shown_at = now() WHERE {mine} AND shown_at IS NULL", p)
