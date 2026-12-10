@@ -12,6 +12,7 @@ erDiagram
     cafeterias ||--o{ menu_items : "메뉴"
     cafeterias ||--o{ food_photos : "음식 사진"
     cafeterias ||--o{ feedbacks : "식당 의견"
+    cafeterias ||--o{ meal_hours : "끼니별 운영 시간"
     menu_items ||--o{ sold_outs : "품절 기록"
 
     cafeterias {
@@ -23,6 +24,7 @@ erDiagram
         text_array meal_types
         time close_time
         smallint_array open_weekdays
+        text location
     }
     menu_items {
         int id PK
@@ -90,6 +92,7 @@ erDiagram
 | open_weekdays | smallint[] | NOT NULL | 고정 메뉴(`date = NULL`)를 보여줄 요일. 1=월 … 7=일. 날짜별로 등록한 메뉴에는 쓰지 않는다 (등록 안 한 날 = 메뉴 없음) |
 | pin_fail_count | int | NOT NULL, 기본 0 | PIN 연속 실패 횟수 |
 | pin_locked_until | timestamptz | NULL 허용 | 5번 틀리면 5분 잠금. 잠금이 끝나는 시각 |
+| location | text | NULL 허용 | 화면에 보여줄 위치. 예: "기숙사 6호관 지하 1층" |
 
 > PIN은 6자리라도 경우의 수가 100만 개뿐이다. 잠금이 없으면 프로그램으로 금방 다 맞혀볼 수 있어서 잠금 칸을 둔다.
 
@@ -105,6 +108,7 @@ erDiagram
 | meal_type | text | NOT NULL, 위 4개 값 중 하나 | |
 | name | text | NOT NULL | 메뉴 이름 |
 | sort_order | int | NOT NULL, 기본 0 | 화면에 보이는 순서 |
+| corner | text | NULL 허용 | 코너 이름. 교수회관 "돌담 밥상" / "돌담 국수"만 쓴다 |
 
 - 색인(index): `(cafeteria_id, date)` — "이 식당 이 날짜 메뉴"를 빨리 찾기 위해
 - 1호관·6호관이 메뉴를 다시 등록하면, 그 **날짜의 메뉴를 전부 지우고 새로 넣는다** (지워진 메뉴의 품절 기록도 같이 지워짐 → `ON DELETE CASCADE`)
@@ -174,6 +178,21 @@ erDiagram
 
 ---
 
+## 7. `meal_hours` — 끼니별 운영 시간 · 가격
+
+식당 · 끼니 · 요일 묶음마다 한 줄. 요일마다 시간이 다르면 줄을 나눈다 (6호관 점심: 평일 ~13:30, 주말 ~13:00).
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| cafeteria_id | int | FK → cafeterias, NOT NULL | |
+| meal_type | text | NOT NULL, 위 4개 값 중 하나 | |
+| weekdays | smallint[] | NOT NULL | 이 시간이 적용되는 요일. 1=월 … 7=일 |
+| open_time | time | NOT NULL | |
+| close_time | time | NOT NULL | |
+| price_label | text | NULL 허용 | 화면에 그대로 보여줄 가격 문구. 예: "8,000원 (구성원 7,000원)" |
+
+- 서비스에서는 바꾸지 않는다. 값은 `app/seed.py`의 `MEAL_HOURS`에 있고, 고친 뒤 `python -m app.seed`를 다시 실행하면 DB가 그 값으로 바뀐다
+
 ## 시드 데이터 (처음에 넣어둘 것)
 
 출처: 제주대학교 금주의메뉴 페이지 (2026-12-06 확인)
@@ -189,7 +208,7 @@ erDiagram
 | 6호관 | false | `{simple,breakfast,lunch,dinner}` | 19:00 | `{1,2,3,4,5,6,7}` |
 | 1호관 | false | `{breakfast,lunch,dinner}` | 19:00 | `{1,2,3,4,5,6,7}` |
 
-실제 운영 시간 (참고용, DB에는 종료 시각만 저장):
+실제 운영 시간 (`meal_hours`에 저장, 2026-12-10 다시 확인):
 
 | 식당 | 조식 | 중식 | 석식 |
 |---|---|---|---|
@@ -198,6 +217,8 @@ erDiagram
 | 1호관 | 07:30~09:30 (천원의 아침밥), 일~금 (토 휴무) | 11:00~14:00 | 17:00~19:00 |
 
 - 6호관 홈페이지의 "조식(간편식)" 칸 = `simple`, "조식(일반식)" 칸 = `breakfast`
+- 가격: 6호관 간편식(천원의 아침밥, 재학생만) 1,000원, 그 밖의 끼니 6,000원 · 1호관 조식(천원의 아침밥) 1,000원, 중식·석식(오늘의 정식) 6,000원 · 교수회관 8,000원 (구성원 7,000원)
+- 위치: 교수회관 "교수회관", 6호관 "기숙사 6호관 지하 1층", 1호관 "기숙사 1호관 1층"
 - 공휴일 휴무는 반영하지 않는다. 등록된 메뉴가 없는 날은 화면에 메뉴가 안 보이므로 충분하다
 
 ### 교수회관 고정 메뉴 (`menu_items`, `date = NULL`, `meal_type = lunch`)
@@ -211,7 +232,8 @@ erDiagram
 | 5 | 제주돔베고기국수 | 돌담 국수 |
 | 6 | 들기름비빔국수 | 돌담 국수 |
 
-- 가격은 모두 8,000원 (구성원·조합원 7,000원). 가격은 서비스 기능에 없어서 저장하지 않는다
+- 분류는 `corner` 칸에 저장한다
+- 가격은 모두 8,000원 (구성원·조합원 7,000원). 메뉴마다 같아서 `meal_hours.price_label`에 한 번만 저장한다
 - 홈페이지에 "구좌당근비빔밥, 감귤비빔국수, 돌담흑짜장덮밥은 잠시 쉬어 갑니다"라고 되어 있어 넣지 않았다
 - 고정 사진(`food_photos`, `date = NULL`)은 메뉴별 사진이 아니라 끼니별 1장이다 → **교수회관 사진 준비 필요**
 
