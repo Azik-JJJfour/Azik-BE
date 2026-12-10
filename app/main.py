@@ -98,7 +98,8 @@ def get_menus(
                         "meal_type": mt,
                         "photo_url": photo and photo["image_url"],
                         "photo_uploaded_at": photo and photo["created_at"],
-                        "items": [{"id": i["id"], "name": i["name"], "corner": i["corner"], "sold_out": sold_outs.get((i["id"], d))}
+                        "items": [{"id": i["id"], "name": i["name"], "corner": i["corner"], "fixed": i["date"] is None,
+                                   "sold_out": sold_outs.get((i["id"], d))}
                                   for i in todays],
                     })
             out.append({"id": c["id"], "name": c["name"], "meals": meals})

@@ -93,12 +93,13 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
                   "id": 31,
                   "name": "떡갈비",
                   "corner": null,
+                  "fixed": false,
                   "sold_out": {
                     "at": "2026-12-08T13:13:00+09:00",
                     "substitute": "돈가스"
                   }
                 },
-                { "id": 32, "name": "소고기무국", "corner": null, "sold_out": null }
+                { "id": 32, "name": "소고기무국", "corner": null, "fixed": false, "sold_out": null }
               ]
             }
           ]
@@ -110,6 +111,7 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 ```
 
 - `photo_url`, `photo_uploaded_at`: 사진이 없으면 `null`. 사진을 다시 올리면 시각도 바뀐다
+- `fixed`: 날짜와 상관없이 나오는 고정 메뉴면 `true`. 메뉴 편집 화면은 이 메뉴를 저장 목록에서 뺀다
 - `corner`: 교수회관 메뉴의 코너("돌담 밥상" / "돌담 국수"). 다른 식당은 `null`
 - 긴급공지 문구("13:13 떡갈비 품절 → 돈가스 제공")는 화면/Claude가 `sold_out`으로 만든다. `substitute`가 `null`이면 "떡갈비 품절"만 보여준다
 
@@ -249,13 +251,16 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
   "items": [
     { "date": "2026-12-08", "meal_type": "lunch", "name": "떡갈비" },
     { "date": "2026-12-08", "meal_type": "lunch", "name": "소고기무국" }
-  ]
+  ],
+  "dates": ["2026-12-08"]
 }
 ```
 
 응답 `200`: 저장된 날짜 목록 `{ "dates": ["2026-12-08"] }`
 
 - 요청에 들어 있는 **날짜의 기존 메뉴를 전부 지우고** 새로 넣는다 (그 날짜 품절 기록도 같이 지워짐). 요청에 없는 날짜는 건드리지 않는다
+- `dates`(선택): `items`가 비어 있어도 이 날짜의 메뉴를 비운다. 메뉴를 전부 뺄 때 쓴다
+- 고정 메뉴와 끼니·이름이 같은 것은 저장하지 않는다 (조회할 때 저절로 붙어서 두 번 보이기 때문)
 - 화면에 보이는 순서는 `items`에 적힌 순서
 - 교수회관이 부르면 `403`
 

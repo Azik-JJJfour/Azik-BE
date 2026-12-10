@@ -150,6 +150,7 @@ class MenuItem(BaseModel):
 
 class Menus(BaseModel):
     items: list[MenuItem]
+    dates: list[date] = []  # 메뉴를 모두 뺀 날도 비울 수 있게, 바꿀 날짜를 따로 받는다
 
 
 @router.put("/menus")
@@ -159,10 +160,13 @@ def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=DB):
     bad = {i.meal_type for i in body.items} - set(cafeteria["meal_types"])
     if bad:
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {', '.join(sorted(bad))}")
-    dates = sorted({i.date for i in body.items})
+    dates = sorted({i.date for i in body.items} | set(body.dates))
+    # 고정 메뉴는 조회할 때 저절로 붙으므로 날짜 메뉴로 또 저장하면 두 번 보인다
+    fixed = {(r["meal_type"], r["name"]) for r in db.execute(
+        "SELECT meal_type, name FROM menu_items WHERE cafeteria_id = %s AND date IS NULL", (cafeteria["id"],))}
     # 요청에 있는 날짜의 메뉴를 통째로 바꾼다 (그 날짜 품절 기록도 같이 지워짐)
     db.execute("DELETE FROM menu_items WHERE cafeteria_id = %s AND date = ANY(%s)", (cafeteria["id"], dates))
-    for order, i in enumerate(body.items, 1):
+    for order, i in enumerate((i for i in body.items if (i.meal_type, i.name.strip()) not in fixed), 1):
         db.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, %s, %s, %s)",
                    (cafeteria["id"], i.date, i.meal_type, i.name, order))
     return {"dates": dates}
