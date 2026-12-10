@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+from app import gemini
 from app.db import get_db, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
@@ -134,6 +135,36 @@ def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=Depends(get
     return {"dates": dates}
 
 
+def read_image(image: UploadFile) -> tuple[bytes, str, str]:
+    """10MB 이하 jpg/png인지 확인하고 (내용, 확장자, 종류)를 돌려준다."""
+    data = image.file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "사진은 10MB까지 올릴 수 있습니다.")
+    # 파일 이름이 아니라 실제 내용의 첫 바이트로 종류를 확인한다
+    if data.startswith(b"\xff\xd8\xff"):
+        return data, "jpg", "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data, "png", "image/png"
+    raise HTTPException(400, "jpg 또는 png 사진만 올릴 수 있습니다.")
+
+
+@router.post("/menus/parse")
+def parse_menus(image: UploadFile | None = File(None), text: str | None = Form(None, max_length=5000),
+                cafeteria=Depends(current_cafeteria)):
+    """메뉴판 사진이나 글을 읽어 메뉴 초안만 돌려준다. 저장은 PUT /menus로."""
+    if cafeteria["menu_fixed"]:
+        raise HTTPException(403, "고정 메뉴 식당은 메뉴를 등록하지 않습니다.")
+    has_text = bool(text and text.strip())
+    if (image is not None) == has_text:
+        raise HTTPException(400, "메뉴판 사진이나 글 중 하나만 보내 주세요.")
+    if image is not None:
+        data, _, content_type = read_image(image)
+        source = (data, content_type)
+    else:
+        source = text
+    return {"items": gemini.parse_menu(source, cafeteria["meal_types"], today())}
+
+
 def put_photo(key: str, data: bytes, content_type: str) -> str:
     """S3에 사진을 올리고 누구나 볼 수 있는 주소를 돌려준다."""
     if not S3_BUCKET:
@@ -148,16 +179,7 @@ def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=
         raise HTTPException(403, "고정 메뉴 식당은 사진을 등록하지 않습니다.")
     if meal_type not in cafeteria["meal_types"]:
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {meal_type}")
-    data = image.file.read(MAX_PHOTO_BYTES + 1)
-    if len(data) > MAX_PHOTO_BYTES:
-        raise HTTPException(413, "사진은 10MB까지 올릴 수 있습니다.")
-    # 파일 이름이 아니라 실제 내용의 첫 바이트로 종류를 확인한다
-    if data.startswith(b"\xff\xd8\xff"):
-        ext, content_type = "jpg", "image/jpeg"
-    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
-        ext, content_type = "png", "image/png"
-    else:
-        raise HTTPException(400, "jpg 또는 png 사진만 올릴 수 있습니다.")
+    data, ext, content_type = read_image(image)
     day = today()
     # 무작위 꼬리를 붙여 사진을 바꾸면 주소도 바뀌게 한다 (휴대폰이 예전 사진을 기억해 두고 보여주지 않도록)
     # ponytail: 바뀐 옛 사진은 S3에 남는다. 저장 비용이 신경 쓰이면 S3 수명 주기 규칙으로 지운다

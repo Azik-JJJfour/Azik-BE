@@ -5,6 +5,7 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///
 import pytest
 from fastapi.testclient import TestClient
 
+from app import gemini
 from app.db import connect, init_schema, today
 from app.main import app
 from app.seed import seed
@@ -237,3 +238,76 @@ def test_owner_feedbacks_shows_accepted_once_a_day(ctx):
         conn.execute("UPDATE feedbacks SET shown_at = shown_at - interval '1 day' WHERE content = '반영됨'")
     assert contents() == []
     assert c.get("/api/owner/feedbacks").status_code == 401
+
+
+# ---------- 의견 1차 필터 ----------
+
+def status_of(feedback_id):
+    with connect() as conn:
+        return conn.execute("SELECT status FROM feedbacks WHERE id = %s", (feedback_id,)).fetchone()["status"]
+
+
+def test_feedback_filter(ctx, ai):
+    c, _ = ctx
+    body = {"kind": "service", "content": "...", "source": "web"}
+    ai.answer = gemini._Verdict(abusive=True)
+    r = c.post("/api/feedbacks", json=body)
+    assert r.status_code == 201 and r.json()["status"] == "pending"  # 차단돼도 똑같이 답한다
+    assert status_of(r.json()["id"]) == "blocked"
+    ai.answer = gemini._Verdict(abusive=False)
+    assert status_of(c.post("/api/feedbacks", json=body).json()["id"]) == "pending"
+    ai.answer = None  # 제미나이 무응답이어도 저장은 된다
+    r = c.post("/api/feedbacks", json=body)
+    assert r.status_code == 201 and status_of(r.json()["id"]) == "pending"
+
+
+# ---------- 메뉴판 → 메뉴 초안 ----------
+
+def test_menu_parse(ctx, ai):
+    c, cafs = ctx
+    one = cafs["1호관"]["auth"]
+    ai.answer = gemini._Draft(items=[
+        {"date": "2026-12-14", "meal_type": "lunch", "name": "제육볶음"},
+        {"date": "2026-12-14", "meal_type": "simple", "name": "김밥"},  # 1호관은 간편식이 없어서 빠진다
+    ])
+    r = c.post("/api/owner/menus/parse", data={"text": "월 점심 제육볶음 / 간편식 김밥"}, headers=one)
+    assert r.status_code == 200
+    assert r.json() == {"items": [{"date": "2026-12-14", "meal_type": "lunch", "name": "제육볶음"}]}
+    assert "간편식" not in ai.calls[-1][1]  # 이 식당 끼니만 알려준다
+
+    r = c.post("/api/owner/menus/parse", files={"image": ("m.jpg", JPG)}, headers=one)
+    assert r.status_code == 200
+    assert ai.calls[-1][0].inline_data.mime_type == "image/jpeg"
+
+
+def test_menu_parse_rules(ctx, ai):
+    c, cafs = ctx
+    one = cafs["1호관"]["auth"]
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}, headers=cafs["교수회관"]["auth"]).status_code == 403
+    assert c.post("/api/owner/menus/parse", data={"text": "  "}, headers=one).status_code == 400  # 아무것도 없음
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}, files={"image": ("m.jpg", JPG)}, headers=one).status_code == 400  # 둘 다
+    assert c.post("/api/owner/menus/parse", files={"image": ("m.gif", b"GIF89a0")}, headers=one).status_code == 400
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}).status_code == 401
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}, headers=one).status_code == 503  # 제미나이 무응답
+    assert ai.calls == [("x", ai.calls[0][1])]  # 규칙에 걸린 요청은 제미나이를 부르지 않는다
+
+
+# ---------- 챗봇 ----------
+
+def test_chat_limit_and_context(ctx, ai):
+    c, _ = ctx
+    me = {"X-Client-Id": "6f1c2a4e-8b1d-4c1e-9a2b-3c4d5e6f7a8b"}
+    assert c.post("/api/chat", json={"message": "떡갈비 있어?"}).status_code == 422  # 번호 없음
+    assert c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers={"X-Client-Id": "abc"}).status_code == 422
+
+    assert c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers=me).status_code == 503
+    ai.answer = "있어요"
+    r = c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers=me)
+    assert r.json() == {"reply": "있어요", "remaining": 1}  # 503 때는 횟수가 줄지 않았다
+    assert "떡갈비" in ai.calls[-1][1]  # 오늘 메뉴를 함께 넘긴다
+    assert c.post("/api/chat", json={"message": "또"}, headers=me).json()["remaining"] == 0
+    r = c.post("/api/chat", json={"message": "또"}, headers=me)
+    assert r.status_code == 429
+    assert r.json() == {"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}
+    other = {"X-Client-Id": "00000000-0000-4000-8000-000000000000"}
+    assert c.post("/api/chat", json={"message": "또"}, headers=other).status_code == 200  # 다른 브라우저는 따로 센다
