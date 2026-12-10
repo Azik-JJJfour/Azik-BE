@@ -1,4 +1,5 @@
 import json
+import os
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Literal
@@ -108,6 +109,11 @@ def get_menus(
     return {"days": days}
 
 
+# 로그인이 없어 사람마다 정확히 셀 수 없으므로, 서비스 전체의 하루 한도로 제미나이 요금과 도배를 막는다
+FEEDBACK_TOTAL_PER_DAY = int(os.environ.get("FEEDBACK_TOTAL_PER_DAY", "300"))  # web, mcp 각각
+CHAT_TOTAL_PER_DAY = int(os.environ.get("CHAT_TOTAL_PER_DAY", "500"))
+
+
 class Feedback(BaseModel):
     kind: Literal["cafeteria", "service"]
     cafeteria_id: int | None = None
@@ -126,6 +132,9 @@ class Feedback(BaseModel):
 def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
     if body.cafeteria_id is not None and not db.execute("SELECT 1 FROM cafeterias WHERE id = %s", (body.cafeteria_id,)).fetchone():
         raise HTTPException(404, "없는 식당입니다.")
+    sent = db.execute("SELECT count(*) AS n FROM feedbacks WHERE source = %s AND created_at >= current_date", (body.source,)).fetchone()["n"]
+    if sent >= FEEDBACK_TOTAL_PER_DAY:
+        raise HTTPException(429, "오늘은 의견을 더 받을 수 없어요. 내일 다시 보내 주세요.")
     # 욕설·인신공격이면 blocked로 기록만 남긴다. 제미나이가 응답하지 않으면 pending (사람이 시트에서 한 번 더 본다)
     status = "blocked" if gemini.is_abusive(body.content) else "pending"
     row = db.execute(
@@ -148,6 +157,10 @@ class Chat(BaseModel):
 
 @app.post("/api/chat")
 def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
+    # ponytail: 브라우저 번호는 바꿔 보낼 수 있어서 전체 한도도 같이 본다. 남용되면 봇 확인(Turnstile)을 더한다
+    total = db.execute("SELECT coalesce(sum(count), 0) AS n FROM chat_usage WHERE date = %s", (today(),)).fetchone()["n"]
+    if total >= CHAT_TOTAL_PER_DAY:
+        return JSONResponse({"detail": "오늘 준비된 질문이 모두 끝났어요.", "guide_url": "/claude-guide"}, status_code=429)
     # 횟수를 먼저 1 올린다. 이미 다 썼으면 줄이 돌아오지 않는다 (동시에 와도 DB가 줄 세움)
     # ponytail: 브라우저 번호만으로 센다. 번호를 지우면 다시 쓸 수 있으니, 남용되면 IP 기준 제한을 더한다
     used = db.execute(
