@@ -51,7 +51,7 @@ def current_cafeteria(cred: HTTPAuthorizationCredentials | None = Depends(HTTPBe
 
 class Login(BaseModel):
     slug: str
-    pin: str
+    pin: str = Field(max_length=18)  # bcrypt는 72바이트까지만 받는다
 
 
 # FOR UPDATE: 같은 식당에 동시에 들어온 시도가 실패 횟수를 덮어쓰지 않게 줄 세운다
@@ -97,7 +97,7 @@ def cafeteria_name(slug: str, db=DB):
 
 
 class PinChange(BaseModel):
-    current_pin: str
+    current_pin: str = Field(max_length=18)
     new_pin: str = Field(pattern=r"^[0-9]{6}$")
 
 

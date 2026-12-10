@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
 
+import psycopg
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -27,6 +28,12 @@ app = FastAPI(title="J4 API", lifespan=lifespan)
 # 로그인 토큰은 쿠키가 아니라 Authorization 헤더로 오므로 모든 주소를 열어도 된다
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(owner_router)
+
+
+@app.exception_handler(psycopg.DataError)
+def bad_value(request, exc):
+    # 너무 큰 번호, NUL 글자처럼 DB가 담을 수 없는 값. 서버 잘못(500)이 아니라 입력 잘못(400)으로 답한다
+    return JSONResponse({"detail": "입력값이 올바르지 않습니다."}, status_code=400)
 
 
 @app.get("/api/cafeterias")
@@ -80,8 +87,8 @@ def get_menus(
     }
 
     days = []
-    d = start
-    while d <= end:
+    for n in range((end - start).days + 1):
+        d = start + timedelta(days=n)
         out = []
         for c in cafeterias:
             open_today = d.isoweekday() in c["open_weekdays"]
@@ -105,7 +112,6 @@ def get_menus(
                     })
             out.append({"id": c["id"], "name": c["name"], "meals": meals})
         days.append({"date": d, "cafeterias": out})
-        d += timedelta(days=1)
     return {"days": days}
 
 
@@ -162,7 +168,6 @@ def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
     if total >= CHAT_TOTAL_PER_DAY:
         return JSONResponse({"detail": "오늘 준비된 질문이 모두 끝났어요.", "guide_url": "/claude-guide"}, status_code=429)
     # 횟수를 먼저 1 올린다. 이미 다 썼으면 줄이 돌아오지 않는다 (동시에 와도 DB가 줄 세움)
-    # ponytail: 브라우저 번호만으로 센다. 번호를 지우면 다시 쓸 수 있으니, 남용되면 IP 기준 제한을 더한다
     used = db.execute(
         """INSERT INTO chat_usage (client_id, date, count) VALUES (%s, %s, 1)
            ON CONFLICT (client_id, date) DO UPDATE SET count = chat_usage.count + 1 WHERE chat_usage.count < %s
