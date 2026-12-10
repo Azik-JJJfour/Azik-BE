@@ -1,0 +1,22 @@
+{
+	admin off
+}
+
+# 서버 주소. 여기 적힌 이름으로 HTTPS 인증서를 자동으로 받는다 (site.env)
+{$SITE_HOST} {
+	request_body {
+		max_size 20MB
+	}
+	handle /api/* {
+		reverse_proxy be:8000
+	}
+	handle /mcp {
+		reverse_proxy mcp:8001
+	}
+	handle /health {
+		respond "ok"
+	}
+	handle {
+		respond 404
+	}
+}

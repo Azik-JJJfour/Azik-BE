@@ -1,0 +1,5 @@
+# 이미지에는 아래 것만 넣는다 (비밀 파일이 섞이지 않게)
+*
+!app
+!requirements.txt
+**/__pycache__

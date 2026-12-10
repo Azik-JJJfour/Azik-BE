@@ -5,3 +5,7 @@ __pycache__/
 .DS_Store
 *accessKeys*.csv
 google-service-account.json
+.env.*
+*.pem
+*.key
+.pytest_cache/
