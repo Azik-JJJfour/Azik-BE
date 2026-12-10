@@ -78,3 +78,13 @@ def test_bad_ranges(client):
     assert client.get("/api/menus", params={"from": "2026-12-01", "to": "2026-12-15"}).status_code == 400
     assert client.get("/api/menus", params={"from": TUE, "to": MON}).status_code == 400
     assert client.get("/api/menus", params={"meal_type": "brunch"}).status_code == 422
+
+
+def test_cors_allows_frontend(client):
+    r = client.options(
+        "/api/chat",
+        headers={"Origin": "https://azik.example", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-client-id"},
+    )
+    assert r.status_code == 200
+    assert r.headers["access-control-allow-origin"] == "*"
+    assert "x-client-id" in r.headers["access-control-allow-headers"].lower()
