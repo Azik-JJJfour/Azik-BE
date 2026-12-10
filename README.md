@@ -9,7 +9,7 @@
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 createdb azik            # 로컬 PostgreSQL 15 이상
-.venv/bin/python -m app.seed   # 식당 3곳 + 고정 메뉴. 식당 링크와 PIN이 출력되니 꼭 적어둘 것
+.venv/bin/python -m app.seed   # 식당 3곳 + 고정 메뉴. 식당 링크와 PIN이 출력되니 꼭 적어둘 것 (다시 실행하면 위치·운영 시간만 맞춤)
 ```
 
 다른 DB를 쓰려면 `DATABASE_URL` 환경변수를 준다. 예: `DATABASE_URL=postgresql://user:pw@host/azik`

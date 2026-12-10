@@ -28,3 +28,13 @@ def get_db():
 def init_schema():
     with connect() as conn:
         conn.execute((Path(__file__).parent / "schema.sql").read_text())
+
+
+# 식당 한 줄에 끼니별 운영 시간을 목록으로 붙이는 칸. "FROM cafeterias"인 SELECT에 넣어 쓴다
+MEAL_HOURS_SQL = """(
+    SELECT coalesce(json_agg(json_build_object(
+        'meal_type', meal_type, 'weekdays', weekdays,
+        'open', to_char(open_time, 'HH24:MI'), 'close', to_char(close_time, 'HH24:MI'), 'price_label', price_label)
+        ORDER BY array_position(ARRAY['simple', 'breakfast', 'lunch', 'dinner'], meal_type), weekdays), '[]')
+    FROM meal_hours h WHERE h.cafeteria_id = cafeterias.id
+) AS meal_hours"""

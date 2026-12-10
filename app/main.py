@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app import gemini, sheets
-from app.db import get_db, init_schema, today
+from app.db import MEAL_HOURS_SQL, get_db, init_schema, today
 from app.owner import router as owner_router
 
 MealType = Literal["simple", "breakfast", "lunch", "dinner"]
@@ -31,7 +31,7 @@ app.include_router(owner_router)
 @app.get("/api/cafeterias")
 def list_cafeterias(db=Depends(get_db)):
     rows = db.execute(
-        "SELECT id, name, menu_fixed, meal_types, close_time, open_weekdays FROM cafeterias ORDER BY id"
+        f"SELECT id, name, menu_fixed, meal_types, close_time, open_weekdays, location, {MEAL_HOURS_SQL} FROM cafeterias ORDER BY id"
     ).fetchall()
     for r in rows:
         r["close_time"] = r["close_time"].strftime("%H:%M")
@@ -61,7 +61,7 @@ def get_menus(
     ).fetchall()
     # date가 NULL인 행 = 고정 메뉴/사진. 운영 요일이면 어느 날짜든 붙는다
     items = db.execute(
-        """SELECT id, cafeteria_id, date, meal_type, name FROM menu_items
+        """SELECT id, cafeteria_id, date, meal_type, name, corner FROM menu_items
            WHERE (date BETWEEN %(start)s AND %(end)s OR date IS NULL)
              AND (%(cid)s::int IS NULL OR cafeteria_id = %(cid)s)
              AND (%(meal)s::text IS NULL OR meal_type = %(meal)s)
@@ -72,9 +72,9 @@ def get_menus(
         for r in db.execute("SELECT * FROM sold_outs WHERE date BETWEEN %(start)s AND %(end)s", p)
     }
     photos = {
-        (r["cafeteria_id"], r["date"], r["meal_type"]): r["image_url"]
+        (r["cafeteria_id"], r["date"], r["meal_type"]): r
         for r in db.execute(
-            "SELECT cafeteria_id, date, meal_type, image_url FROM food_photos WHERE date BETWEEN %(start)s AND %(end)s OR date IS NULL", p
+            "SELECT cafeteria_id, date, meal_type, image_url, created_at FROM food_photos WHERE date BETWEEN %(start)s AND %(end)s OR date IS NULL", p
         )
     }
 
@@ -96,8 +96,10 @@ def get_menus(
                 if todays or photo:
                     meals.append({
                         "meal_type": mt,
-                        "photo_url": photo,
-                        "items": [{"id": i["id"], "name": i["name"], "sold_out": sold_outs.get((i["id"], d))} for i in todays],
+                        "photo_url": photo and photo["image_url"],
+                        "photo_uploaded_at": photo and photo["created_at"],
+                        "items": [{"id": i["id"], "name": i["name"], "corner": i["corner"], "sold_out": sold_outs.get((i["id"], d))}
+                                  for i in todays],
                     })
             out.append({"id": c["id"], "name": c["name"], "meals": meals})
         days.append({"date": d, "cafeterias": out})

@@ -46,10 +46,19 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
     "menu_fixed": true,
     "meal_types": ["lunch"],
     "close_time": "15:00",
-    "open_weekdays": [1, 2, 3, 4, 5]
+    "open_weekdays": [1, 2, 3, 4, 5],
+    "location": "교수회관",
+    "meal_hours": [
+      { "meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00", "price_label": "8,000원 (구성원 7,000원)" }
+    ]
   }
 ]
 ```
+
+- `meal_hours`: 끼니별 운영 시간과 가격. 요일마다 시간이 다르면 같은 끼니가 여러 줄이다 (6호관 점심: 평일 `[1,2,3,4,5]` ~13:30, 주말 `[6,7]` ~13:00). 끼니 순서(간편식 → 조식 → 중식 → 석식)대로 온다
+- `weekdays`: 1=월 … 7=일. 목록에 없는 요일은 그 끼니를 하지 않는다
+- `price_label`: 화면에 그대로 보여줄 가격 문구. 없으면 `null`
+- `close_time`은 MCP가 쓰고 있어서 그대로 둔다
 
 ### `GET /api/menus` — 메뉴 · 사진 · 품절 · 긴급공지
 
@@ -78,16 +87,18 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
             {
               "meal_type": "lunch",
               "photo_url": "https://.../6-lunch-20261208.jpg",
+              "photo_uploaded_at": "2026-12-08T11:30:00+09:00",
               "items": [
                 {
                   "id": 31,
                   "name": "떡갈비",
+                  "corner": null,
                   "sold_out": {
                     "at": "2026-12-08T13:13:00+09:00",
                     "substitute": "돈가스"
                   }
                 },
-                { "id": 32, "name": "소고기무국", "sold_out": null }
+                { "id": 32, "name": "소고기무국", "corner": null, "sold_out": null }
               ]
             }
           ]
@@ -98,7 +109,8 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 }
 ```
 
-- `photo_url`: 사진이 없으면 `null`
+- `photo_url`, `photo_uploaded_at`: 사진이 없으면 `null`. 사진을 다시 올리면 시각도 바뀐다
+- `corner`: 교수회관 메뉴의 코너("돌담 밥상" / "돌담 국수"). 다른 식당은 `null`
 - 긴급공지 문구("13:13 떡갈비 품절 → 돈가스 제공")는 화면/Claude가 `sold_out`으로 만든다. `substitute`가 `null`이면 "떡갈비 품절"만 보여준다
 
 ### `POST /api/feedbacks` — 의견 · 건의 보내기
@@ -174,14 +186,37 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 ```json
 {
   "token": "eyJ...",
-  "cafeteria": { "id": 2, "name": "6호관", "menu_fixed": false, "meal_types": ["lunch", "dinner"], "close_time": "19:00" }
+  "cafeteria": {
+    "id": 2, "name": "6호관", "menu_fixed": false, "meal_types": ["lunch", "dinner"], "close_time": "19:00",
+    "location": "기숙사 6호관 지하 1층", "meal_hours": [ ... ]
+  }
 }
 ```
+
+- `location`, `meal_hours`는 `GET /api/cafeterias`와 같은 모양
 
 - 이후 식당 API는 모두 헤더 `Authorization: Bearer <token>` 필요. 토큰이 없거나 틀리면 `401`
 - 토큰 유효기간 30일 (홈 화면 바로가기라 매일 다시 입력하지 않도록)
 - PIN이 틀리면 `401`. **5번 연속 틀리면 5분 잠금** → 잠긴 동안 `429`
 - slug가 없는 식당이면 `404`
+
+### `GET /api/owner/cafeterias/{slug}` — 로그인 화면에 보여줄 식당 이름 (로그인 없이)
+
+응답 `200`: `{ "name": "6호관" }`. 없는 slug면 `404`
+
+- 이름만 돌려준다 (PIN 잠금 상태 등은 알려주지 않는다)
+
+### `PUT /api/owner/pin` — PIN 바꾸기
+
+```json
+{ "current_pin": "123456", "new_pin": "654321" }
+```
+
+응답 `204` (내용 없음)
+
+- 현재 PIN이 틀리면 `401`. 로그인과 같은 실패 횟수를 써서 **5번 틀리면 5분 잠금** → `429`
+- 새 PIN이 숫자 6자리가 아니면 `422`
+- 이미 로그인해 둔 다른 기기는 PIN을 바꿔도 로그인이 유지된다
 
 ### `POST /api/owner/menus/parse` — 메뉴판 사진/글 → 메뉴 초안 (1호관·6호관)
 
