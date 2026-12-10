@@ -4,13 +4,13 @@ from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app import gemini, sheets
-from app.db import MEAL_HOURS_SQL, get_db, init_schema, today
+from app.db import DB, MEAL_HOURS_SQL, init_schema, today
 from app.owner import router as owner_router
 
 MealType = Literal["simple", "breakfast", "lunch", "dinner"]
@@ -29,7 +29,7 @@ app.include_router(owner_router)
 
 
 @app.get("/api/cafeterias")
-def list_cafeterias(db=Depends(get_db)):
+def list_cafeterias(db=DB):
     rows = db.execute(
         f"SELECT id, name, menu_fixed, meal_types, close_time, open_weekdays, location, {MEAL_HOURS_SQL} FROM cafeterias ORDER BY id"
     ).fetchall()
@@ -45,7 +45,7 @@ def get_menus(
     end: date | None = Query(None, alias="to"),
     cafeteria_id: int | None = None,
     meal_type: MealType | None = None,
-    db=Depends(get_db),
+    db=DB,
 ):
     if start or end:
         if day or not (start and end):
@@ -122,7 +122,7 @@ class Feedback(BaseModel):
 
 
 @app.post("/api/feedbacks", status_code=201)
-def create_feedback(body: Feedback, tasks: BackgroundTasks, db=Depends(get_db)):
+def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
     if body.cafeteria_id is not None and not db.execute("SELECT 1 FROM cafeterias WHERE id = %s", (body.cafeteria_id,)).fetchone():
         raise HTTPException(404, "없는 식당입니다.")
     # 욕설·인신공격이면 blocked로 기록만 남긴다. 제미나이가 응답하지 않으면 pending (사람이 시트에서 한 번 더 본다)
@@ -146,7 +146,7 @@ class Chat(BaseModel):
 
 
 @app.post("/api/chat")
-def chat(body: Chat, x_client_id: UUID = Header(), db=Depends(get_db)):
+def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
     # 횟수를 먼저 1 올린다. 이미 다 썼으면 줄이 돌아오지 않는다 (동시에 와도 DB가 줄 세움)
     # ponytail: 브라우저 번호만으로 센다. 번호를 지우면 다시 쓸 수 있으니, 남용되면 IP 기준 제한을 더한다
     used = db.execute(
