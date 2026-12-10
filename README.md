@@ -20,9 +20,32 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`(`azik-food-photos-jnu`, 서울 지역, `photos/` 폴더만 공개 읽기), `AWS_REGION`(기본 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
 접속 키 파일(`*accessKeys.csv`)은 깃에 올라가지 않게 막아 두었다. 절대 커밋하지 말 것.
 
+제미나이(챗봇·메뉴판 읽기·의견 필터)를 쓰려면 `GEMINI_API_KEY`가 필요하다 (Google AI Studio에서 발급). 모델은 `GEMINI_MODEL`로 바꿀 수 있다 (기본 `gemini-3.5-flash`).
+열쇠가 없거나 제미나이가 응답하지 않으면 챗봇·메뉴판 읽기는 `503`, 의견은 필터 없이 `pending`으로 저장된다.
+
+구글 시트(관리자가 의견을 보고 보류·반영을 고르는 곳)를 쓰려면:
+
+1. Google Cloud 콘솔에서 프로젝트를 만들고 **Google Sheets API**를 켠다
+2. 서비스 계정을 만들고 JSON 키를 내려받아 프로젝트 폴더에 `google-service-account.json`으로 둔다 (깃에 올라가지 않는다)
+3. 시트를 만들고 1행에 `id · 접수 시각 · 종류 · 식당 · 끼니 · 내용 · 경로 · 상태`를 적는다. H열(상태)에 드롭다운 `대기 / 차단 / 보류 / 반영`을 걸어 둔다
+4. 시트를 서비스 계정 이메일(`...@...iam.gserviceaccount.com`)에 **편집자**로 공유한다
+5. `GOOGLE_SHEET_ID`(시트 주소의 `/d/`와 `/edit` 사이)와 `GOOGLE_SERVICE_ACCOUNT_FILE`을 `.env`에 적는다
+
+둘 중 하나라도 없으면 시트 없이 돈다 (의견 저장은 그대로 된다).
+
+이 열쇠들은 프로젝트 폴더의 `.env` 파일에 한 줄에 하나씩 적어 두면 편하다 (`.env`는 깃에 올라가지 않는다).
+
+```
+GEMINI_API_KEY=...
+SECRET_KEY=...
+GOOGLE_SHEET_ID=...
+GOOGLE_SERVICE_ACCOUNT_FILE=google-service-account.json
+```
+
 ## 실행
 
 ```bash
+set -a; source .env; set +a      # .env의 값을 이 터미널에 불러온다 (터미널을 새로 열 때마다)
 .venv/bin/uvicorn app.main:app --reload
 ```
 

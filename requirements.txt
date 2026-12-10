@@ -4,3 +4,4 @@ psycopg[binary]==3.3.9
 bcrypt==5.1.0
 boto3==1.44.22
 python-multipart==0.0.34
+google-genai==3.9.0

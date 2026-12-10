@@ -5,6 +5,7 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///
 import pytest
 from fastapi.testclient import TestClient
 
+from app import gemini
 from app.db import connect, init_schema, today
 from app.main import app
 from app.seed import seed
@@ -209,3 +210,140 @@ def test_photo_rules(ctx, fake_s3):
     assert upload(c, cafs["6호관"], b"GIF89a" + b"0" * 100).status_code == 400  # jpg/png만
     assert upload(c, cafs["6호관"], JPG + b"0" * (10 * 1024 * 1024)).status_code == 413  # 10MB 초과
     assert fake_s3 == []
+
+
+# ---------- 오늘의 학생 피드백 ----------
+
+def test_owner_feedbacks_shows_accepted_once_a_day(ctx):
+    c, cafs = ctx
+    six, one = cafs["6호관"]["id"], cafs["1호관"]["id"]
+    with connect() as conn:
+        def add(cid, content, status, shown_at=None):
+            conn.execute("""INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status, shown_at)
+                            VALUES ('cafeteria', %s, 'lunch', %s, 'web', %s, %s)""", (cid, content, status, shown_at))
+        add(six, "반영됨", "accepted")
+        add(six, "대기중", "pending")
+        add(six, "보류됨", "held")
+        add(six, "어제 본 것", "accepted", "2026-01-01 12:00+09")
+        add(one, "남의 식당", "accepted")
+
+    def contents():
+        r = c.get("/api/owner/feedbacks", headers=cafs["6호관"]["auth"])
+        assert r.status_code == 200
+        return [f["content"] for f in r.json()]
+
+    assert contents() == ["반영됨"]
+    assert contents() == ["반영됨"]  # 같은 날 다시 열어도 보인다
+    with connect() as conn:  # 다음 날이 된 것처럼 본 시각을 어제로 옮긴다
+        conn.execute("UPDATE feedbacks SET shown_at = shown_at - interval '1 day' WHERE content = '반영됨'")
+    assert contents() == []
+    assert c.get("/api/owner/feedbacks").status_code == 401
+
+
+# ---------- 의견 1차 필터 ----------
+
+def status_of(feedback_id):
+    with connect() as conn:
+        return conn.execute("SELECT status FROM feedbacks WHERE id = %s", (feedback_id,)).fetchone()["status"]
+
+
+def test_feedback_filter(ctx, ai):
+    c, _ = ctx
+    body = {"kind": "service", "content": "...", "source": "web"}
+    ai.answer = gemini._Verdict(abusive=True)
+    r = c.post("/api/feedbacks", json=body)
+    assert r.status_code == 201 and r.json()["status"] == "pending"  # 차단돼도 똑같이 답한다
+    assert status_of(r.json()["id"]) == "blocked"
+    ai.answer = gemini._Verdict(abusive=False)
+    assert status_of(c.post("/api/feedbacks", json=body).json()["id"]) == "pending"
+    ai.answer = None  # 제미나이 무응답이어도 저장은 된다
+    r = c.post("/api/feedbacks", json=body)
+    assert r.status_code == 201 and status_of(r.json()["id"]) == "pending"
+
+
+# ---------- 구글 시트 ----------
+
+def test_sheet_sync(ctx, ai, sheet):
+    c, cafs = ctx
+    six = cafs["6호관"]
+    ai.answer = gemini._Verdict(abusive=False)
+    fid = c.post("/api/feedbacks", json={"kind": "cafeteria", "cafeteria_id": six["id"], "meal_type": "lunch", "content": "=1+1 맛있어요", "source": "web"}).json()["id"]
+    ai.answer = gemini._Verdict(abusive=True)
+    bad = c.post("/api/feedbacks", json={"kind": "service", "content": "욕", "source": "mcp"}).json()["id"]
+    assert [r[:1] + r[2:] for r in sheet.rows] == [
+        [fid, "식당", "6호관", "중식", "=1+1 맛있어요", "web", "대기"],
+        [bad, "서비스", "", "", "욕", "mcp", "차단"],
+    ]
+    assert sheet.params["valueInputOption"] == "RAW"  # =로 시작해도 수식으로 실행하지 않는다
+
+    def mine():
+        return [f["id"] for f in c.get("/api/owner/feedbacks", headers=six["auth"]).json()]
+
+    assert fid not in mine()
+    sheet.rows[0][7] = "반영"  # 관리자가 시트에서 반영으로 바꿈
+    sheet.rows[1][7] = "아무말"  # 모르는 상태는 무시
+    assert fid in mine()
+    with connect() as conn:
+        assert conn.execute("SELECT reviewed_at FROM feedbacks WHERE id = %s", (fid,)).fetchone()["reviewed_at"]
+    assert status_of(bad) == "blocked"
+
+    sheet.down = True  # 시트가 안 돼도 의견 저장과 피드백 화면은 된다
+    lost = c.post("/api/feedbacks", json={"kind": "service", "content": "건의", "source": "web"})
+    assert lost.status_code == 201 and fid in mine()
+    sheet.down = False
+    with connect() as conn:
+        conn.execute("UPDATE feedbacks SET created_at = created_at - interval '2 minutes' WHERE id = %s", (lost.json()["id"],))
+    mine()  # 다음 동기화 때 시트에 빠진 줄을 다시 넣는다
+    assert [r[0] for r in sheet.rows].count(lost.json()["id"]) == 1
+
+
+# ---------- 메뉴판 → 메뉴 초안 ----------
+
+def test_menu_parse(ctx, ai):
+    c, cafs = ctx
+    one = cafs["1호관"]["auth"]
+    ai.answer = gemini._Draft(items=[
+        {"date": "2026-12-14", "meal_type": "lunch", "name": "제육볶음"},
+        {"date": "2026-12-14", "meal_type": "simple", "name": "김밥"},  # 1호관은 간편식이 없어서 빠진다
+    ])
+    r = c.post("/api/owner/menus/parse", data={"text": "월 점심 제육볶음 / 간편식 김밥"}, headers=one)
+    assert r.status_code == 200
+    assert r.json() == {"items": [{"date": "2026-12-14", "meal_type": "lunch", "name": "제육볶음"}]}
+    assert "간편식" not in ai.calls[-1][1]  # 이 식당 끼니만 알려준다
+
+    r = c.post("/api/owner/menus/parse", files={"image": ("m.jpg", JPG)}, headers=one)
+    assert r.status_code == 200
+    assert ai.calls[-1][0].inline_data.mime_type == "image/jpeg"
+
+
+def test_menu_parse_rules(ctx, ai):
+    c, cafs = ctx
+    one = cafs["1호관"]["auth"]
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}, headers=cafs["교수회관"]["auth"]).status_code == 403
+    assert c.post("/api/owner/menus/parse", data={"text": "  "}, headers=one).status_code == 400  # 아무것도 없음
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}, files={"image": ("m.jpg", JPG)}, headers=one).status_code == 400  # 둘 다
+    assert c.post("/api/owner/menus/parse", files={"image": ("m.gif", b"GIF89a0")}, headers=one).status_code == 400
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}).status_code == 401
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}, headers=one).status_code == 503  # 제미나이 무응답
+    assert ai.calls == [("x", ai.calls[0][1])]  # 규칙에 걸린 요청은 제미나이를 부르지 않는다
+
+
+# ---------- 챗봇 ----------
+
+def test_chat_limit_and_context(ctx, ai):
+    c, _ = ctx
+    me = {"X-Client-Id": "6f1c2a4e-8b1d-4c1e-9a2b-3c4d5e6f7a8b"}
+    assert c.post("/api/chat", json={"message": "떡갈비 있어?"}).status_code == 422  # 번호 없음
+    assert c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers={"X-Client-Id": "abc"}).status_code == 422
+
+    assert c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers=me).status_code == 503
+    ai.answer = "있어요"
+    r = c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers=me)
+    assert r.json() == {"reply": "있어요", "remaining": 1}  # 503 때는 횟수가 줄지 않았다
+    assert "떡갈비" in ai.calls[-1][1]  # 오늘 메뉴를 함께 넘긴다
+    assert c.post("/api/chat", json={"message": "또"}, headers=me).json()["remaining"] == 0
+    r = c.post("/api/chat", json={"message": "또"}, headers=me)
+    assert r.status_code == 429
+    assert r.json() == {"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}
+    other = {"X-Client-Id": "00000000-0000-4000-8000-000000000000"}
+    assert c.post("/api/chat", json={"message": "또"}, headers=other).status_code == 200  # 다른 브라우저는 따로 센다

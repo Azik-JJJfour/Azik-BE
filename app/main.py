@@ -1,11 +1,14 @@
+import json
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Literal
+from uuid import UUID
 
-import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
+from app import gemini, sheets
 from app.db import get_db, init_schema, today
 from app.owner import router as owner_router
 
@@ -114,13 +117,43 @@ class Feedback(BaseModel):
 
 
 @app.post("/api/feedbacks", status_code=201)
-def create_feedback(body: Feedback, db=Depends(get_db)):
-    # 욕설 필터와 구글 시트 연동은 #5에서 붙인다. 지금은 모두 pending으로 저장
-    try:
-        return db.execute(
-            """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source)
-               VALUES (%(kind)s, %(cafeteria_id)s, %(meal_type)s, %(content)s, %(source)s) RETURNING id, status""",
-            body.model_dump(),
-        ).fetchone()
-    except psycopg.errors.ForeignKeyViolation:
+def create_feedback(body: Feedback, tasks: BackgroundTasks, db=Depends(get_db)):
+    if body.cafeteria_id is not None and not db.execute("SELECT 1 FROM cafeterias WHERE id = %s", (body.cafeteria_id,)).fetchone():
         raise HTTPException(404, "없는 식당입니다.")
+    # 욕설·인신공격이면 blocked로 기록만 남긴다. 제미나이가 응답하지 않으면 pending (사람이 시트에서 한 번 더 본다)
+    status = "blocked" if gemini.is_abusive(body.content) else "pending"
+    row = db.execute(
+        """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status)
+           VALUES (%(kind)s, %(cafeteria_id)s, %(meal_type)s, %(content)s, %(source)s, %(status)s) RETURNING id""",
+        body.model_dump() | {"status": status},
+    ).fetchone()
+    # 시트에는 답을 보낸 뒤에 쓴다 (학생이 시트 연결을 기다리지 않게)
+    tasks.add_task(sheets.append, [db.execute(f"{sheets.ROW_SQL} WHERE f.id = %s", (row["id"],)).fetchone()])
+    # 차단돼도 똑같이 pending으로 답한다 (알려주면 표현만 바꿔 다시 보내기 쉬워서)
+    return {"id": row["id"], "status": "pending"}
+
+
+CHAT_PER_DAY = 2
+
+
+class Chat(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+
+
+@app.post("/api/chat")
+def chat(body: Chat, x_client_id: UUID = Header(), db=Depends(get_db)):
+    # 횟수를 먼저 1 올린다. 이미 다 썼으면 줄이 돌아오지 않는다 (동시에 와도 DB가 줄 세움)
+    # ponytail: 브라우저 번호만으로 센다. 번호를 지우면 다시 쓸 수 있으니, 남용되면 IP 기준 제한을 더한다
+    used = db.execute(
+        """INSERT INTO chat_usage (client_id, date, count) VALUES (%s, %s, 1)
+           ON CONFLICT (client_id, date) DO UPDATE SET count = chat_usage.count + 1 WHERE chat_usage.count < %s
+           RETURNING count""",
+        (str(x_client_id), today(), CHAT_PER_DAY),
+    ).fetchone()
+    if not used:
+        return JSONResponse({"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}, status_code=429)
+    menus = get_menus(day=None, start=None, end=None, cafeteria_id=None, meal_type=None, db=db)
+    cafeterias = list_cafeterias(db=db)
+    context = json.dumps({"cafeterias": cafeterias, "today": menus["days"][0]}, ensure_ascii=False, default=str)
+    # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수도 되돌려진다
+    return {"reply": gemini.chat(body.message, context), "remaining": CHAT_PER_DAY - used["count"]}
