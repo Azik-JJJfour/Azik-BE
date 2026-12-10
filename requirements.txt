@@ -2,3 +2,5 @@ fastapi==0.165.2
 uvicorn==0.56.0
 psycopg[binary]==3.3.9
 bcrypt==5.1.0
+boto3==1.44.22
+python-multipart==0.0.34

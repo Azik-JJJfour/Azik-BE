@@ -1,0 +1,170 @@
+"""식당용 API (/api/owner/...). 로그인하면 토큰을 주고, 나머지는 그 토큰으로 식당을 확인한다."""
+import hashlib
+import hmac
+import os
+import secrets
+import time
+from datetime import date
+
+import bcrypt
+import boto3
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+
+from app.db import get_db, today
+
+# 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
+SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+TOKEN_DAYS = 30
+MAX_FAILS, LOCK_MINUTES = 5, 5
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+# 사진 창고(S3). 접속 키는 boto3가 AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY 환경변수에서 알아서 읽는다
+S3_BUCKET = os.environ.get("S3_BUCKET")
+AWS_REGION = os.environ.get("AWS_REGION", "ap-northeast-2")
+
+router = APIRouter(prefix="/api/owner")
+
+
+def _sign(payload: str) -> str:
+    return hmac.new(SECRET_KEY.encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+
+def make_token(cafeteria_id: int) -> str:
+    payload = f"{cafeteria_id}.{int(time.time()) + TOKEN_DAYS * 86400}"
+    return f"{payload}.{_sign(payload)}"
+
+
+def current_cafeteria(cred: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)), db=Depends(get_db)):
+    """토큰이 맞으면 그 식당 정보를 돌려준다. 틀리거나 기한이 지났으면 401."""
+    try:
+        cid, exp, sig = cred.credentials.split(".")
+        ok = hmac.compare_digest(sig, _sign(f"{cid}.{exp}")) and int(exp) > time.time()
+    except (AttributeError, ValueError):
+        ok = False
+    row = ok and db.execute("SELECT * FROM cafeterias WHERE id = %s", (int(cid),)).fetchone()
+    if not row:
+        raise HTTPException(401, "다시 로그인해 주세요.")
+    return row
+
+
+class Login(BaseModel):
+    slug: str
+    pin: str
+
+
+@router.post("/login")
+def login(body: Login, db=Depends(get_db)):
+    # FOR UPDATE: 같은 식당에 동시에 들어온 시도가 실패 횟수를 덮어쓰지 않게 줄 세운다
+    c = db.execute("SELECT *, pin_locked_until > now() AS locked FROM cafeterias WHERE slug = %s FOR UPDATE", (body.slug,)).fetchone()
+    if not c:
+        raise HTTPException(404, "없는 식당 링크입니다.")
+    if c["locked"]:
+        raise HTTPException(429, f"PIN을 {MAX_FAILS}번 틀려서 잠겼어요. {LOCK_MINUTES}분 뒤에 다시 해 주세요.")
+    if not bcrypt.checkpw(body.pin.encode(), c["pin_hash"].encode()):
+        fails = c["pin_fail_count"] + 1
+        if fails >= MAX_FAILS:
+            db.execute("UPDATE cafeterias SET pin_fail_count = 0, pin_locked_until = now() + make_interval(mins => %s) WHERE id = %s",
+                       (LOCK_MINUTES, c["id"]))
+        else:
+            db.execute("UPDATE cafeterias SET pin_fail_count = %s WHERE id = %s", (fails, c["id"]))
+        db.commit()  # 아래 예외로 되돌려지지 않게 먼저 저장
+        raise HTTPException(401, "PIN이 올바르지 않습니다.")
+    db.execute("UPDATE cafeterias SET pin_fail_count = 0 WHERE id = %s", (c["id"],))
+    return {
+        "token": make_token(c["id"]),
+        "cafeteria": {k: c[k] for k in ("id", "name", "menu_fixed", "meal_types")} | {"close_time": c["close_time"].strftime("%H:%M")},
+    }
+
+
+def _my_item(db, cafeteria, menu_item_id):
+    item = db.execute("SELECT * FROM menu_items WHERE id = %s AND cafeteria_id = %s", (menu_item_id, cafeteria["id"])).fetchone()
+    if not item:
+        raise HTTPException(404, "이 식당의 메뉴가 아닙니다.")
+    return item
+
+
+class SoldOut(BaseModel):
+    substitute: str | None = None
+
+
+@router.put("/sold-outs/{menu_item_id}")
+def set_sold_out(menu_item_id: int, body: SoldOut, cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+    item = _my_item(db, cafeteria, menu_item_id)
+    if item["date"] not in (None, today()):
+        raise HTTPException(400, "오늘 메뉴만 품절로 바꿀 수 있습니다.")
+    return db.execute(
+        """INSERT INTO sold_outs (menu_item_id, date, substitute) VALUES (%s, %s, %s)
+           ON CONFLICT (menu_item_id, date) DO UPDATE SET substitute = EXCLUDED.substitute
+           RETURNING menu_item_id, created_at AS at, substitute""",
+        (menu_item_id, today(), body.substitute),
+    ).fetchone()
+
+
+@router.delete("/sold-outs/{menu_item_id}", status_code=204)
+def clear_sold_out(menu_item_id: int, cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+    _my_item(db, cafeteria, menu_item_id)
+    db.execute("DELETE FROM sold_outs WHERE menu_item_id = %s AND date = %s", (menu_item_id, today()))
+    return Response(status_code=204)
+
+
+class MenuItem(BaseModel):
+    date: date
+    meal_type: str
+    name: str = Field(min_length=1, max_length=100)
+
+
+class Menus(BaseModel):
+    items: list[MenuItem]
+
+
+@router.put("/menus")
+def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+    if cafeteria["menu_fixed"]:
+        raise HTTPException(403, "고정 메뉴 식당은 메뉴를 등록하지 않습니다.")
+    bad = {i.meal_type for i in body.items} - set(cafeteria["meal_types"])
+    if bad:
+        raise HTTPException(400, f"이 식당에 없는 끼니입니다: {', '.join(sorted(bad))}")
+    dates = sorted({i.date for i in body.items})
+    # 요청에 있는 날짜의 메뉴를 통째로 바꾼다 (그 날짜 품절 기록도 같이 지워짐)
+    db.execute("DELETE FROM menu_items WHERE cafeteria_id = %s AND date = ANY(%s)", (cafeteria["id"], dates))
+    for order, i in enumerate(body.items, 1):
+        db.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, %s, %s, %s)",
+                   (cafeteria["id"], i.date, i.meal_type, i.name, order))
+    return {"dates": dates}
+
+
+def put_photo(key: str, data: bytes, content_type: str) -> str:
+    """S3에 사진을 올리고 누구나 볼 수 있는 주소를 돌려준다."""
+    if not S3_BUCKET:
+        raise HTTPException(503, "사진 저장소가 설정되지 않았습니다.")
+    boto3.client("s3", region_name=AWS_REGION).put_object(Bucket=S3_BUCKET, Key=key, Body=data, ContentType=content_type)
+    return f"https://{S3_BUCKET}.s3.{AWS_REGION}.amazonaws.com/{key}"
+
+
+@router.post("/photos", status_code=201)
+def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+    if cafeteria["menu_fixed"]:
+        raise HTTPException(403, "고정 메뉴 식당은 사진을 등록하지 않습니다.")
+    if meal_type not in cafeteria["meal_types"]:
+        raise HTTPException(400, f"이 식당에 없는 끼니입니다: {meal_type}")
+    data = image.file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "사진은 10MB까지 올릴 수 있습니다.")
+    # 파일 이름이 아니라 실제 내용의 첫 바이트로 종류를 확인한다
+    if data.startswith(b"\xff\xd8\xff"):
+        ext, content_type = "jpg", "image/jpeg"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext, content_type = "png", "image/png"
+    else:
+        raise HTTPException(400, "jpg 또는 png 사진만 올릴 수 있습니다.")
+    day = today()
+    # 무작위 꼬리를 붙여 사진을 바꾸면 주소도 바뀌게 한다 (휴대폰이 예전 사진을 기억해 두고 보여주지 않도록)
+    # ponytail: 바뀐 옛 사진은 S3에 남는다. 저장 비용이 신경 쓰이면 S3 수명 주기 규칙으로 지운다
+    url = put_photo(f"photos/{cafeteria['id']}/{day}-{meal_type}-{secrets.token_hex(4)}.{ext}", data, content_type)
+    db.execute(
+        """INSERT INTO food_photos (cafeteria_id, date, meal_type, image_url) VALUES (%s, %s, %s, %s)
+           ON CONFLICT (cafeteria_id, date, meal_type) DO UPDATE SET image_url = EXCLUDED.image_url, created_at = now()""",
+        (cafeteria["id"], day, meal_type, url),
+    )
+    return {"meal_type": meal_type, "photo_url": url}
