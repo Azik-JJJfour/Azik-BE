@@ -20,9 +20,20 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`(`azik-food-photos-jnu`, 서울 지역, `photos/` 폴더만 공개 읽기), `AWS_REGION`(기본 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
 접속 키 파일(`*accessKeys.csv`)은 깃에 올라가지 않게 막아 두었다. 절대 커밋하지 말 것.
 
+제미나이(챗봇·메뉴판 읽기·의견 필터)를 쓰려면 `GEMINI_API_KEY`가 필요하다 (Google AI Studio에서 발급). 모델은 `GEMINI_MODEL`로 바꿀 수 있다 (기본 `gemini-3.5-flash`).
+열쇠가 없거나 제미나이가 응답하지 않으면 챗봇·메뉴판 읽기는 `503`, 의견은 필터 없이 `pending`으로 저장된다.
+
+이 열쇠들은 프로젝트 폴더의 `.env` 파일에 한 줄에 하나씩 적어 두면 편하다 (`.env`는 깃에 올라가지 않는다).
+
+```
+GEMINI_API_KEY=...
+SECRET_KEY=...
+```
+
 ## 실행
 
 ```bash
+set -a; source .env; set +a      # .env의 값을 이 터미널에 불러온다 (터미널을 새로 열 때마다)
 .venv/bin/uvicorn app.main:app --reload
 ```
 
