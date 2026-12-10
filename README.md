@@ -17,7 +17,7 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 운영 서버에서는 식당 로그인 토큰용 비밀 열쇠 `SECRET_KEY`도 꼭 준다 (`python3 -c "import secrets; print(secrets.token_hex(32))"`로 만들기).
 없으면 서버를 켤 때마다 열쇠가 바뀌어 식당이 다시 로그인해야 한다.
 
-음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`, `AWS_REGION`(기본 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
+음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`(`azik-food-photos-jnu`, 서울 지역, `photos/` 폴더만 공개 읽기), `AWS_REGION`(기본 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
 접속 키 파일(`*accessKeys.csv`)은 깃에 올라가지 않게 막아 두었다. 절대 커밋하지 말 것.
 
 ## 실행
