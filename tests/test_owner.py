@@ -5,7 +5,7 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///
 import pytest
 from fastapi.testclient import TestClient
 
-from app import gemini
+from app import gemini, main, sheets
 from app.db import connect, init_schema, today
 from app.main import app
 from app.seed import seed
@@ -166,6 +166,23 @@ def test_save_menus_replaces_only_given_dates(ctx):
     assert [i["name"] for i in menus_of(c, six["id"], "2026-03-03")["dinner"]] == ["카레"]
 
 
+def test_resaving_shown_menus_does_not_duplicate_fixed(ctx):
+    """1호관 편집 화면처럼 조회한 메뉴를 그대로 다시 저장해도 고정 메뉴가 늘지 않는다."""
+    c, cafs = ctx
+    one, day = cafs["1호관"], "2026-03-05"
+    lunch = menus_of(c, one["id"], day)["lunch"]
+    assert len(lunch) == 8 and all(i["fixed"] for i in lunch)
+    for _ in range(3):
+        names = [i["name"] for i in menus_of(c, one["id"], day)["lunch"] if i["name"] != "정식"] + ["정식"]
+        items = [{"date": day, "meal_type": "lunch", "name": n} for n in names]
+        assert c.put("/api/owner/menus", json={"items": items}, headers=one["auth"]).status_code == 200
+        lunch = menus_of(c, one["id"], day)["lunch"]
+        assert len(lunch) == 9 and [i["name"] for i in lunch if not i["fixed"]] == ["정식"]
+    # 오늘 메뉴를 전부 빼면 고정 메뉴만 남는다
+    assert c.put("/api/owner/menus", json={"items": [], "dates": [day]}, headers=one["auth"]).json() == {"dates": [day]}
+    assert len(menus_of(c, one["id"], day)["lunch"]) == 8
+
+
 def test_save_menus_rules(ctx):
     c, cafs = ctx
     item = {"date": "2026-03-02", "meal_type": "lunch", "name": "x"}
@@ -184,6 +201,25 @@ def test_feedback_saved_as_pending(ctx):
     assert r.status_code == 201
     assert r.json() == {"id": r.json()["id"], "status": "pending"}
     assert c.post("/api/feedbacks", json={"kind": "service", "content": "다크모드 주세요", "source": "mcp"}).status_code == 201
+
+
+def test_feedback_is_saved_before_sheet_is_written(ctx, monkeypatch):
+    """시트에 쓰는 시점(답을 보낸 뒤)에는 이미 DB에 저장돼 있어야 한다."""
+    c, _ = ctx
+    seen = []
+    monkeypatch.setattr(sheets, "append", lambda rows: seen.append(status_of(rows[0]["id"])))
+    c.post("/api/feedbacks", json={"kind": "service", "content": "x", "source": "web"})
+    assert seen == ["pending"]
+
+
+def test_feedback_daily_total(ctx, ai, monkeypatch):
+    c, _ = ctx
+    body = {"kind": "service", "content": "x", "source": "web"}
+    c.post("/api/feedbacks", json=body)
+    monkeypatch.setattr(main, "FEEDBACK_TOTAL_PER_DAY", 1)
+    ai.calls.clear()
+    assert c.post("/api/feedbacks", json=body).status_code == 429
+    assert ai.calls == []  # 제미나이를 부르기 전에 막는다
 
 
 def test_feedback_validation(ctx):
@@ -376,3 +412,14 @@ def test_chat_limit_and_context(ctx, ai):
     assert r.json() == {"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}
     other = {"X-Client-Id": "00000000-0000-4000-8000-000000000000"}
     assert c.post("/api/chat", json={"message": "또"}, headers=other).status_code == 200  # 다른 브라우저는 따로 센다
+
+
+def test_chat_daily_total_blocks_new_ids(ctx, ai, monkeypatch):
+    c, _ = ctx
+    ai.answer = "네"
+    ask = lambda cid: c.post("/api/chat", json={"message": "x"}, headers={"X-Client-Id": cid})
+    assert ask("00000000-0000-4000-8000-000000000001").status_code == 200
+    monkeypatch.setattr(main, "CHAT_TOTAL_PER_DAY", 1)
+    ai.calls.clear()
+    assert ask("00000000-0000-4000-8000-000000000002").status_code == 429  # 번호를 바꿔도 막힌다
+    assert ai.calls == []

@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from app import gemini, sheets
-from app.db import MEAL_HOURS_SQL, get_db, today
+from app.db import DB, MEAL_HOURS_SQL, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
 SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
@@ -36,7 +36,7 @@ def make_token(cafeteria_id: int) -> str:
     return f"{payload}.{_sign(payload)}"
 
 
-def current_cafeteria(cred: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)), db=Depends(get_db)):
+def current_cafeteria(cred: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)), db=DB):
     """토큰이 맞으면 그 식당 정보를 돌려준다. 틀리거나 기한이 지났으면 401."""
     try:
         cid, exp, sig = cred.credentials.split(".")
@@ -51,7 +51,7 @@ def current_cafeteria(cred: HTTPAuthorizationCredentials | None = Depends(HTTPBe
 
 class Login(BaseModel):
     slug: str
-    pin: str
+    pin: str = Field(max_length=18)  # bcrypt는 72바이트까지만 받는다
 
 
 # FOR UPDATE: 같은 식당에 동시에 들어온 시도가 실패 횟수를 덮어쓰지 않게 줄 세운다
@@ -75,7 +75,7 @@ def _check_pin(db, c, pin: str):
 
 
 @router.post("/login")
-def login(body: Login, db=Depends(get_db)):
+def login(body: Login, db=DB):
     c = db.execute(PIN_ROW_SQL.format("slug"), (body.slug,)).fetchone()
     if not c:
         raise HTTPException(404, "없는 식당 링크입니다.")
@@ -88,7 +88,7 @@ def login(body: Login, db=Depends(get_db)):
 
 
 @router.get("/cafeterias/{slug}")
-def cafeteria_name(slug: str, db=Depends(get_db)):
+def cafeteria_name(slug: str, db=DB):
     """로그인 화면에 "6호관 식당"처럼 보여줄 이름만 돌려준다."""
     c = db.execute("SELECT name FROM cafeterias WHERE slug = %s", (slug,)).fetchone()
     if not c:
@@ -97,12 +97,12 @@ def cafeteria_name(slug: str, db=Depends(get_db)):
 
 
 class PinChange(BaseModel):
-    current_pin: str
+    current_pin: str = Field(max_length=18)
     new_pin: str = Field(pattern=r"^[0-9]{6}$")
 
 
 @router.put("/pin", status_code=204)
-def change_pin(body: PinChange, cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+def change_pin(body: PinChange, cafeteria=Depends(current_cafeteria), db=DB):
     # ponytail: 이미 로그인한 다른 기기의 토큰은 그대로 쓸 수 있다. 바꾸면 모두 로그아웃돼야 하면 토큰에 PIN 버전을 넣는다
     c = db.execute(PIN_ROW_SQL.format("id"), (cafeteria["id"],)).fetchone()
     _check_pin(db, c, body.current_pin)
@@ -123,7 +123,7 @@ class SoldOut(BaseModel):
 
 
 @router.put("/sold-outs/{menu_item_id}")
-def set_sold_out(menu_item_id: int, body: SoldOut, cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+def set_sold_out(menu_item_id: int, body: SoldOut, cafeteria=Depends(current_cafeteria), db=DB):
     item = _my_item(db, cafeteria, menu_item_id)
     if item["date"] not in (None, today()):
         raise HTTPException(400, "오늘 메뉴만 품절로 바꿀 수 있습니다.")
@@ -136,7 +136,7 @@ def set_sold_out(menu_item_id: int, body: SoldOut, cafeteria=Depends(current_caf
 
 
 @router.delete("/sold-outs/{menu_item_id}", status_code=204)
-def clear_sold_out(menu_item_id: int, cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+def clear_sold_out(menu_item_id: int, cafeteria=Depends(current_cafeteria), db=DB):
     _my_item(db, cafeteria, menu_item_id)
     db.execute("DELETE FROM sold_outs WHERE menu_item_id = %s AND date = %s", (menu_item_id, today()))
     return Response(status_code=204)
@@ -150,19 +150,23 @@ class MenuItem(BaseModel):
 
 class Menus(BaseModel):
     items: list[MenuItem]
+    dates: list[date] = []  # 메뉴를 모두 뺀 날도 비울 수 있게, 바꿀 날짜를 따로 받는다
 
 
 @router.put("/menus")
-def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=DB):
     if cafeteria["menu_fixed"]:
         raise HTTPException(403, "고정 메뉴 식당은 메뉴를 등록하지 않습니다.")
     bad = {i.meal_type for i in body.items} - set(cafeteria["meal_types"])
     if bad:
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {', '.join(sorted(bad))}")
-    dates = sorted({i.date for i in body.items})
+    dates = sorted({i.date for i in body.items} | set(body.dates))
+    # 고정 메뉴는 조회할 때 저절로 붙으므로 날짜 메뉴로 또 저장하면 두 번 보인다
+    fixed = {(r["meal_type"], r["name"]) for r in db.execute(
+        "SELECT meal_type, name FROM menu_items WHERE cafeteria_id = %s AND date IS NULL", (cafeteria["id"],))}
     # 요청에 있는 날짜의 메뉴를 통째로 바꾼다 (그 날짜 품절 기록도 같이 지워짐)
     db.execute("DELETE FROM menu_items WHERE cafeteria_id = %s AND date = ANY(%s)", (cafeteria["id"], dates))
-    for order, i in enumerate(body.items, 1):
+    for order, i in enumerate((i for i in body.items if (i.meal_type, i.name.strip()) not in fixed), 1):
         db.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, %s, %s, %s)",
                    (cafeteria["id"], i.date, i.meal_type, i.name, order))
     return {"dates": dates}
@@ -207,7 +211,7 @@ def put_photo(key: str, data: bytes, content_type: str) -> str:
 
 
 @router.post("/photos", status_code=201)
-def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=Depends(current_cafeteria), db=DB):
     if cafeteria["menu_fixed"]:
         raise HTTPException(403, "고정 메뉴 식당은 사진을 등록하지 않습니다.")
     if meal_type not in cafeteria["meal_types"]:
@@ -226,7 +230,7 @@ def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=
 
 
 @router.get("/feedbacks")
-def my_feedbacks(cafeteria=Depends(current_cafeteria), db=Depends(get_db)):
+def my_feedbacks(cafeteria=Depends(current_cafeteria), db=DB):
     """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 오늘 처음 본 것."""
     sheets.sync(db)
     mine = "cafeteria_id = %(cid)s AND kind = 'cafeteria' AND status = 'accepted'"

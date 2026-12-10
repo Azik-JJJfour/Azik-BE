@@ -76,7 +76,7 @@ def test_dated_menu_with_sold_out_and_photo(client):
     tteok, soup = lunch["items"]
     assert (tteok["name"], tteok["sold_out"]["substitute"]) == ("떡갈비", "돈가스")
     assert tteok["sold_out"]["at"].endswith("+09:00")
-    assert soup == {"id": soup["id"], "name": "소고기무국", "corner": None, "sold_out": None}
+    assert soup == {"id": soup["id"], "name": "소고기무국", "corner": None, "fixed": False, "sold_out": None}
 
 
 def test_fixed_menu_corners(client):
@@ -100,6 +100,14 @@ def test_bad_ranges(client):
     assert client.get("/api/menus", params={"from": "2026-12-01", "to": "2026-12-15"}).status_code == 400
     assert client.get("/api/menus", params={"from": TUE, "to": MON}).status_code == 400
     assert client.get("/api/menus", params={"meal_type": "brunch"}).status_code == 422
+
+
+def test_unstorable_values_are_not_server_errors(client):
+    client = TestClient(app, raise_server_exceptions=False)
+    assert client.get("/api/menus", params={"date": "9999-12-31"}).status_code == 200
+    assert client.get("/api/menus", params={"cafeteria_id": 99999999999}).status_code == 400
+    assert client.post("/api/feedbacks", json={"kind": "service", "content": "a\0b", "source": "web"}).status_code == 400
+    assert client.post("/api/owner/login", json={"slug": "x", "pin": "1" * 100}).status_code == 422
 
 
 def test_cors_allows_frontend(client):

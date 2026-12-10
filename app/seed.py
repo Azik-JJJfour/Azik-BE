@@ -106,4 +106,4 @@ if __name__ == "__main__":
     if not created:
         print("이미 식당이 들어 있어서 위치·운영 시간·메뉴 코너만 맞췄어요.")
     for name, slug, pin in created:
-        print(f"{name}\t링크: /owner/{slug}\tPIN: {pin}")
+        print(f"{name}\t링크: /owner/login/{slug}\tPIN: {pin}")

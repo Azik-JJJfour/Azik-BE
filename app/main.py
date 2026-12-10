@@ -1,16 +1,18 @@
 import json
+import os
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
+import psycopg
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app import gemini, sheets
-from app.db import MEAL_HOURS_SQL, get_db, init_schema, today
+from app.db import DB, MEAL_HOURS_SQL, init_schema, today
 from app.owner import router as owner_router
 
 MealType = Literal["simple", "breakfast", "lunch", "dinner"]
@@ -28,8 +30,14 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 app.include_router(owner_router)
 
 
+@app.exception_handler(psycopg.DataError)
+def bad_value(request, exc):
+    # 너무 큰 번호, NUL 글자처럼 DB가 담을 수 없는 값. 서버 잘못(500)이 아니라 입력 잘못(400)으로 답한다
+    return JSONResponse({"detail": "입력값이 올바르지 않습니다."}, status_code=400)
+
+
 @app.get("/api/cafeterias")
-def list_cafeterias(db=Depends(get_db)):
+def list_cafeterias(db=DB):
     rows = db.execute(
         f"SELECT id, name, menu_fixed, meal_types, close_time, open_weekdays, location, {MEAL_HOURS_SQL} FROM cafeterias ORDER BY id"
     ).fetchall()
@@ -45,7 +53,7 @@ def get_menus(
     end: date | None = Query(None, alias="to"),
     cafeteria_id: int | None = None,
     meal_type: MealType | None = None,
-    db=Depends(get_db),
+    db=DB,
 ):
     if start or end:
         if day or not (start and end):
@@ -79,8 +87,8 @@ def get_menus(
     }
 
     days = []
-    d = start
-    while d <= end:
+    for n in range((end - start).days + 1):
+        d = start + timedelta(days=n)
         out = []
         for c in cafeterias:
             open_today = d.isoweekday() in c["open_weekdays"]
@@ -98,13 +106,18 @@ def get_menus(
                         "meal_type": mt,
                         "photo_url": photo and photo["image_url"],
                         "photo_uploaded_at": photo and photo["created_at"],
-                        "items": [{"id": i["id"], "name": i["name"], "corner": i["corner"], "sold_out": sold_outs.get((i["id"], d))}
+                        "items": [{"id": i["id"], "name": i["name"], "corner": i["corner"], "fixed": i["date"] is None,
+                                   "sold_out": sold_outs.get((i["id"], d))}
                                   for i in todays],
                     })
             out.append({"id": c["id"], "name": c["name"], "meals": meals})
         days.append({"date": d, "cafeterias": out})
-        d += timedelta(days=1)
     return {"days": days}
+
+
+# 로그인이 없어 사람마다 정확히 셀 수 없으므로, 서비스 전체의 하루 한도로 제미나이 요금과 도배를 막는다
+FEEDBACK_TOTAL_PER_DAY = int(os.environ.get("FEEDBACK_TOTAL_PER_DAY", "300"))  # web, mcp 각각
+CHAT_TOTAL_PER_DAY = int(os.environ.get("CHAT_TOTAL_PER_DAY", "500"))
 
 
 class Feedback(BaseModel):
@@ -122,9 +135,12 @@ class Feedback(BaseModel):
 
 
 @app.post("/api/feedbacks", status_code=201)
-def create_feedback(body: Feedback, tasks: BackgroundTasks, db=Depends(get_db)):
+def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
     if body.cafeteria_id is not None and not db.execute("SELECT 1 FROM cafeterias WHERE id = %s", (body.cafeteria_id,)).fetchone():
         raise HTTPException(404, "없는 식당입니다.")
+    sent = db.execute("SELECT count(*) AS n FROM feedbacks WHERE source = %s AND created_at >= current_date", (body.source,)).fetchone()["n"]
+    if sent >= FEEDBACK_TOTAL_PER_DAY:
+        raise HTTPException(429, "오늘은 의견을 더 받을 수 없어요. 내일 다시 보내 주세요.")
     # 욕설·인신공격이면 blocked로 기록만 남긴다. 제미나이가 응답하지 않으면 pending (사람이 시트에서 한 번 더 본다)
     status = "blocked" if gemini.is_abusive(body.content) else "pending"
     row = db.execute(
@@ -146,9 +162,12 @@ class Chat(BaseModel):
 
 
 @app.post("/api/chat")
-def chat(body: Chat, x_client_id: UUID = Header(), db=Depends(get_db)):
+def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
+    # ponytail: 브라우저 번호는 바꿔 보낼 수 있어서 전체 한도도 같이 본다. 남용되면 봇 확인(Turnstile)을 더한다
+    total = db.execute("SELECT coalesce(sum(count), 0) AS n FROM chat_usage WHERE date = %s", (today(),)).fetchone()["n"]
+    if total >= CHAT_TOTAL_PER_DAY:
+        return JSONResponse({"detail": "오늘 준비된 질문이 모두 끝났어요.", "guide_url": "/claude-guide"}, status_code=429)
     # 횟수를 먼저 1 올린다. 이미 다 썼으면 줄이 돌아오지 않는다 (동시에 와도 DB가 줄 세움)
-    # ponytail: 브라우저 번호만으로 센다. 번호를 지우면 다시 쓸 수 있으니, 남용되면 IP 기준 제한을 더한다
     used = db.execute(
         """INSERT INTO chat_usage (client_id, date, count) VALUES (%s, %s, 1)
            ON CONFLICT (client_id, date) DO UPDATE SET count = chat_usage.count + 1 WHERE chat_usage.count < %s

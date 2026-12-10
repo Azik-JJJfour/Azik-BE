@@ -4,6 +4,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import psycopg
+from fastapi import Depends
 from psycopg.rows import dict_row
 
 KST = ZoneInfo("Asia/Seoul")
@@ -23,6 +24,11 @@ def get_db():
     # ponytail: 요청마다 새로 연결. 사용자가 늘어 느려지면 psycopg_pool로 바꾼다
     with connect() as conn:
         yield conn
+
+
+# scope="function": 답을 보내기 전에 저장(commit)을 끝낸다. 기본값이면 답과 백그라운드 작업까지 끝난 뒤에 저장돼서,
+# "접수됐다"고 답한 의견이 서버가 꺼지면 사라질 수 있다
+DB = Depends(get_db, scope="function")
 
 
 def init_schema():
