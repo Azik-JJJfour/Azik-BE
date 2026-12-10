@@ -84,7 +84,7 @@ erDiagram
 |---|---|---|---|
 | id | serial | PK | |
 | name | text | NOT NULL | 교수회관 / 6호관 / 1호관 |
-| slug | text | UNIQUE, NOT NULL | 식당 고유 링크에 들어가는 긴 무작위 문자열. 예: `/owner/k3f9x2...` |
+| slug | text | UNIQUE, NOT NULL | 식당 고유 링크에 들어가는 긴 무작위 문자열. 예: `/owner/login/k3f9x2...` |
 | pin_hash | text | NOT NULL | PIN 6자리(숫자)를 그대로 저장하지 않고 암호화(bcrypt)해서 저장 |
 | menu_fixed | boolean | NOT NULL, 기본 false | true = 교수회관. 메뉴·사진 등록 화면 없음 |
 | meal_types | text[] | NOT NULL | 이 식당이 하는 끼니. 교수회관은 `{lunch}` |
