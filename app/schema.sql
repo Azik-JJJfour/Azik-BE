@@ -72,6 +72,16 @@ CREATE TABLE IF NOT EXISTS meal_hours (
     price_label  text  -- "6,000원", "8,000원 (구성원 7,000원)"
 );
 
+-- 품절과 상관없는 긴급공지. 끼니마다 여러 개 올릴 수 있고, 날짜별로 적어서 다음 날이면 저절로 안 보인다
+CREATE TABLE IF NOT EXISTS notices (
+    id           serial PRIMARY KEY,
+    cafeteria_id int NOT NULL REFERENCES cafeterias,
+    date         date NOT NULL,
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    content      text NOT NULL CHECK (char_length(content) BETWEEN 1 AND 100),
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
 -- 이미 만들어진 표에 나중에 더한 칸 (CREATE TABLE IF NOT EXISTS는 있는 표를 건드리지 않아서 따로 더한다)
 ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS location text;
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS corner text;  -- 교수회관 "돌담 밥상" / "돌담 국수"
