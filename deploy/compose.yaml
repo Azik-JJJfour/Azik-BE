@@ -21,6 +21,12 @@ services:
       DATABASE_URL: postgresql://azik:${POSTGRES_PASSWORD:?db.env 를 --env-file 로 주세요}@db/azik
     volumes: [/opt/azik/secrets:/secrets:ro]
     depends_on: { db: { condition: service_healthy } }
+    # 켜지기만 하고 응답하지 않는 배포를 실패로 알아채게 한다
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/cafeterias', timeout=4)"]
+      interval: 30s
+      start_period: 30s
+      start_interval: 2s
     logging: *log
 
   mcp:
@@ -29,6 +35,11 @@ services:
     environment:
       BACKEND_URL: http://be:8000
     depends_on: [be]
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 8001), 4)"]
+      interval: 30s
+      start_period: 30s
+      start_interval: 2s
     logging: *log
 
   # 밖에서 들어오는 문은 여기 하나뿐이다. HTTPS 인증서도 알아서 받고 갱신한다
