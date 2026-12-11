@@ -82,6 +82,15 @@ CREATE TABLE IF NOT EXISTS notices (
     created_at   timestamptz NOT NULL DEFAULT now()
 );
 
+-- 그날 그 끼니의 안내 문구. "50개 한정", "미운영"처럼 식단표에 적혀 있지만 메뉴는 아닌 글
+CREATE TABLE IF NOT EXISTS meal_notes (
+    cafeteria_id int NOT NULL REFERENCES cafeterias,
+    date         date NOT NULL,
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    note         text NOT NULL,
+    PRIMARY KEY (cafeteria_id, date, meal_type)
+);
+
 -- 이미 만들어진 표에 나중에 더한 칸 (CREATE TABLE IF NOT EXISTS는 있는 표를 건드리지 않아서 따로 더한다)
 ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS location text;
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS corner text;  -- 교수회관 "돌담 밥상" / "돌담 국수"

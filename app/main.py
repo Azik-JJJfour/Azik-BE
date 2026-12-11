@@ -89,6 +89,10 @@ def get_menus(
             "SELECT cafeteria_id, date, meal_type, image_url, created_at FROM food_photos WHERE date BETWEEN %(start)s AND %(end)s OR date IS NULL", p
         )
     }
+    notes = {
+        (r["cafeteria_id"], r["date"], r["meal_type"]): r["note"]
+        for r in db.execute("SELECT * FROM meal_notes WHERE date BETWEEN %(start)s AND %(end)s", p)
+    }
 
     days = []
     for n in range((end - start).days + 1):
@@ -106,10 +110,12 @@ def get_menus(
                     todays += [i for i in mine if i["date"] is None]
                 photo = photos.get((c["id"], d, mt)) or (photos.get((c["id"], None, mt)) if open_today else None)
                 posted = notices.get((c["id"], d, mt), [])
-                # 메뉴가 없는 끼니도 공지("오늘 저녁은 쉬어요")가 있으면 내보낸다
-                if todays or photo or posted:
+                note = notes.get((c["id"], d, mt))
+                # 메뉴가 없는 끼니도 공지("오늘 저녁은 쉬어요")나 안내("미운영")가 있으면 내보낸다
+                if todays or photo or posted or note:
                     meals.append({
                         "meal_type": mt,
+                        "note": note,
                         "notices": posted,
                         "photo_url": photo and photo["image_url"],
                         "photo_uploaded_at": photo and photo["created_at"],
