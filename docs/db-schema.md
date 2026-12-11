@@ -14,6 +14,7 @@ erDiagram
     cafeterias ||--o{ feedbacks : "식당 의견"
     cafeterias ||--o{ meal_hours : "끼니별 운영 시간"
     menu_items ||--o{ sold_outs : "품절 기록"
+    cafeterias ||--o{ notices : "긴급공지"
 
     cafeterias {
         int id PK
@@ -62,6 +63,14 @@ erDiagram
         text client_id PK
         date date PK
         int count
+    }
+    notices {
+        int id PK
+        int cafeteria_id FK
+        date date
+        text meal_type
+        text content
+        timestamptz created_at
     }
 ```
 
@@ -116,7 +125,7 @@ erDiagram
 ## 3. `sold_outs` — 품절 + 긴급공지
 
 품절 버튼을 누르면 한 행이 생기고, "판매중"으로 되돌리면 그 행을 지운다.
-긴급공지(대체 메뉴)는 품절과 항상 같이 생기므로 따로 표를 만들지 않고 여기에 함께 적는다.
+품절에 딸린 긴급공지(대체 메뉴)는 품절과 항상 같이 생기므로 여기에 함께 적는다. 품절과 상관없는 공지는 [`notices`](#8-notices--긴급공지-품절과-상관없는-소식)에 적는다.
 
 | 칸 | 형식 | 제약 | 설명 |
 |---|---|---|---|
@@ -192,6 +201,22 @@ erDiagram
 | price_label | text | NULL 허용 | 화면에 그대로 보여줄 가격 문구. 예: "8,000원 (구성원 7,000원)" |
 
 - 서비스에서는 바꾸지 않는다. 값은 `app/seed.py`의 `MEAL_HOURS`에 있고, 고친 뒤 `python -m app.seed`를 다시 실행하면 DB가 그 값으로 바뀐다
+
+## 8. `notices` — 긴급공지 (품절과 상관없는 소식)
+
+"오늘 점심은 13시에 마감해요"처럼 식당이 끼니별로 직접 쓰는 공지. 올리면 한 행이 생기고, 내리면 그 행을 지운다.
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| id | serial | PK | |
+| cafeteria_id | int | FK → cafeterias, NOT NULL | |
+| date | date | NOT NULL | 올린 날짜. 이 날짜에만 보인다 |
+| meal_type | text | NOT NULL, 위 4개 값 중 하나 | 어느 끼니의 공지인지 |
+| content | text | NOT NULL, 1~100자 | 공지 내용 |
+| created_at | timestamptz | NOT NULL, 기본 now() | 올린 시각. 학생 화면에 "12:40 오늘 점심은 13시에 마감해요"로 쓰인다 |
+
+- 한 끼니에 여러 개 올릴 수 있다. 올린 순서대로 보여준다
+- 품절과 마찬가지로 "날짜별"로 적으므로 자동 초기화가 필요 없다. 내리지 않은 지난 공지는 기록으로 남는다
 
 ## 시드 데이터 (처음에 넣어둘 것)
 
