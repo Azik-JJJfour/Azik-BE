@@ -10,6 +10,7 @@
 ```mermaid
 erDiagram
     cafeterias ||--o{ menu_items : "메뉴"
+    cafeterias ||--o{ meal_notes : "끼니별 안내"
     cafeterias ||--o{ food_photos : "음식 사진"
     cafeterias ||--o{ feedbacks : "식당 의견"
     cafeterias ||--o{ meal_hours : "끼니별 운영 시간"
@@ -136,6 +137,17 @@ erDiagram
 
 **자동 초기화가 따로 필요 없는 이유:** 품절을 "날짜별"로 적기 때문에, 날짜가 바뀌면 오늘 날짜의 품절 기록은 아직 하나도 없다.
 지우는 작업 없이 자연스럽게 깨끗한 상태가 된다. 지난 기록은 테스트 보고서용 자료로 그대로 남는다.
+
+## 3-1. `meal_notes` — 끼니별 안내 문구
+
+"50개 한정", "미운영"처럼 식단표에 적혀 있지만 메뉴는 아닌 글. 메뉴로 저장하면 품절·평가 대상이 되므로 따로 둔다.
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| cafeteria_id | int | PK, FK → cafeterias | |
+| date | date | PK | |
+| meal_type | text | PK | |
+| note | text | NOT NULL | 화면에 그대로 보여줄 문구 |
 
 ## 4. `food_photos` — 음식 사진
 
