@@ -173,8 +173,15 @@ class MenuItem(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 
 
+class MealNote(BaseModel):
+    date: date
+    meal_type: str
+    note: str = Field(min_length=1, max_length=200)
+
+
 class Menus(BaseModel):
     items: list[MenuItem]
+    notes: list[MealNote] | None = None  # 안 보내면 안내 문구는 그대로 둔다 (오늘 메뉴 화면은 안내를 다루지 않는다)
     dates: list[date] = []  # 메뉴를 모두 뺀 날도 비울 수 있게, 바꿀 날짜를 따로 받는다
 
 
@@ -182,10 +189,11 @@ class Menus(BaseModel):
 def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=DB):
     if cafeteria["menu_fixed"]:
         raise HTTPException(403, "고정 메뉴 식당은 메뉴를 등록하지 않습니다.")
-    bad = {i.meal_type for i in body.items} - set(cafeteria["meal_types"])
+    notes = body.notes or []
+    bad = {i.meal_type for i in [*body.items, *notes]} - set(cafeteria["meal_types"])
     if bad:
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {', '.join(sorted(bad))}")
-    dates = sorted({i.date for i in body.items} | set(body.dates))
+    dates = sorted({i.date for i in [*body.items, *notes]} | set(body.dates))
     # 고정 메뉴는 조회할 때 저절로 붙으므로 날짜 메뉴로 또 저장하면 두 번 보인다
     fixed = {(r["meal_type"], r["name"]) for r in db.execute(
         "SELECT meal_type, name FROM menu_items WHERE cafeteria_id = %s AND date IS NULL", (cafeteria["id"],))}
@@ -194,6 +202,14 @@ def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=DB):
     for order, i in enumerate((i for i in body.items if (i.meal_type, i.name.strip()) not in fixed), 1):
         db.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, %s, %s, %s)",
                    (cafeteria["id"], i.date, i.meal_type, i.name, order))
+    if body.notes is not None:
+        db.execute("DELETE FROM meal_notes WHERE cafeteria_id = %s AND date = ANY(%s)", (cafeteria["id"], dates))
+        for n in notes:
+            # 같은 끼니에 두 번 오면 뒤의 것을 쓴다
+            db.execute(
+                """INSERT INTO meal_notes (cafeteria_id, date, meal_type, note) VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (cafeteria_id, date, meal_type) DO UPDATE SET note = EXCLUDED.note""",
+                (cafeteria["id"], n.date, n.meal_type, n.note))
     return {"dates": dates}
 
 
@@ -224,7 +240,8 @@ def parse_menus(image: UploadFile | None = File(None), text: str | None = Form(N
         source = (data, content_type)
     else:
         source = text
-    return {"items": gemini.parse_menu(source, cafeteria["meal_types"], today())}
+    items, notes = gemini.parse_menu(source, cafeteria["meal_types"], today())
+    return {"items": items, "notes": notes}
 
 
 def put_photo(key: str, data: bytes, content_type: str) -> str:

@@ -261,6 +261,29 @@ def test_save_menus_rules(ctx):
     assert c.put("/api/owner/menus", json={"items": [simple]}, headers=cafs["1호관"]["auth"]).status_code == 400
 
 
+def test_meal_notes(ctx):
+    """안내 문구만 있는 끼니도 학생에게 보이고, 안내를 안 보낸 저장은 안내를 지우지 않는다."""
+    c, cafs = ctx
+    six, day = cafs["6호관"], "2026-03-08"
+
+    def save(**body):
+        return c.put("/api/owner/menus", json={"items": [], "dates": [day], **body}, headers=six["auth"])
+
+    def notes():
+        body = c.get("/api/menus", params={"date": day, "cafeteria_id": six["id"]}).json()
+        return {m["meal_type"]: (m["note"], len(m["items"])) for m in body["days"][0]["cafeterias"][0]["meals"]}
+
+    note = {"date": day, "meal_type": "breakfast", "note": "미운영"}
+    assert save(notes=[note]).status_code == 200
+    assert notes() == {"breakfast": ("미운영", 0)}
+    save(items=[{"date": day, "meal_type": "lunch", "name": "카레"}])
+    assert notes() == {"breakfast": ("미운영", 0), "lunch": (None, 1)}
+    save(notes=[])
+    assert notes() == {}
+    assert c.put("/api/owner/menus", json={"items": [], "notes": [note | {"meal_type": "simple"}]},
+                 headers=cafs["1호관"]["auth"]).status_code == 400
+
+
 # ---------- 의견 접수 ----------
 
 def test_feedback_saved_as_pending(ctx):
@@ -436,13 +459,15 @@ def test_sheet_sync(ctx, ai, sheet):
 def test_menu_parse(ctx, ai):
     c, cafs = ctx
     one = cafs["1호관"]["auth"]
-    ai.answer = gemini._Draft(items=[
-        {"date": "2026-12-14", "meal_type": "lunch", "name": "제육볶음"},
-        {"date": "2026-12-14", "meal_type": "simple", "name": "김밥"},  # 1호관은 간편식이 없어서 빠진다
+    ai.answer = gemini._Draft(meals=[
+        {"date": "2026-12-14", "meal_type": "lunch", "names": [" 제육볶음 ", " "]},  # 빈 이름은 빠진다
+        {"date": "2026-12-14", "meal_type": "simple", "names": ["김밥"], "note": "50개 한정"},  # 1호관은 간편식이 없어서 빠진다
+        {"date": "2026-12-20", "meal_type": "breakfast", "names": [], "note": "미운영"},
     ])
     r = c.post("/api/owner/menus/parse", data={"text": "월 점심 제육볶음 / 간편식 김밥"}, headers=one)
     assert r.status_code == 200
-    assert r.json() == {"items": [{"date": "2026-12-14", "meal_type": "lunch", "name": "제육볶음"}]}
+    assert r.json() == {"items": [{"date": "2026-12-14", "meal_type": "lunch", "name": "제육볶음"}],
+                        "notes": [{"date": "2026-12-20", "meal_type": "breakfast", "note": "미운영"}]}
     assert "간편식" not in ai.calls[-1][1]  # 이 식당 끼니만 알려준다
 
     r = c.post("/api/owner/menus/parse", files={"image": ("m.jpg", JPG)}, headers=one)
