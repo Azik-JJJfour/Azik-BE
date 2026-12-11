@@ -79,6 +79,10 @@ def get_menus(
         (r["menu_item_id"], r["date"]): {"at": r["created_at"], "substitute": r["substitute"]}
         for r in db.execute("SELECT * FROM sold_outs WHERE date BETWEEN %(start)s AND %(end)s", p)
     }
+    notices = {}  # (식당, 날짜, 끼니) → 올린 순서대로의 공지 목록
+    for r in db.execute("SELECT * FROM notices WHERE date BETWEEN %(start)s AND %(end)s ORDER BY created_at, id", p):
+        notices.setdefault((r["cafeteria_id"], r["date"], r["meal_type"]), []).append(
+            {"id": r["id"], "at": r["created_at"], "content": r["content"]})
     photos = {
         (r["cafeteria_id"], r["date"], r["meal_type"]): r
         for r in db.execute(
@@ -101,9 +105,12 @@ def get_menus(
                 if open_today:
                     todays += [i for i in mine if i["date"] is None]
                 photo = photos.get((c["id"], d, mt)) or (photos.get((c["id"], None, mt)) if open_today else None)
-                if todays or photo:
+                posted = notices.get((c["id"], d, mt), [])
+                # 메뉴가 없는 끼니도 공지("오늘 저녁은 쉬어요")가 있으면 내보낸다
+                if todays or photo or posted:
                     meals.append({
                         "meal_type": mt,
+                        "notices": posted,
                         "photo_url": photo and photo["image_url"],
                         "photo_uploaded_at": photo and photo["created_at"],
                         "items": [{"id": i["id"], "name": i["name"], "corner": i["corner"], "fixed": i["date"] is None,

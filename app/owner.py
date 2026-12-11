@@ -5,12 +5,13 @@ import os
 import secrets
 import time
 from datetime import date
+from typing import Annotated
 
 import bcrypt
 import boto3
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from app import gemini, sheets
 from app.db import DB, MEAL_HOURS_SQL, today
@@ -139,6 +140,30 @@ def set_sold_out(menu_item_id: int, body: SoldOut, cafeteria=Depends(current_caf
 def clear_sold_out(menu_item_id: int, cafeteria=Depends(current_cafeteria), db=DB):
     _my_item(db, cafeteria, menu_item_id)
     db.execute("DELETE FROM sold_outs WHERE menu_item_id = %s AND date = %s", (menu_item_id, today()))
+    return Response(status_code=204)
+
+
+class Notice(BaseModel):
+    meal_type: str
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+@router.post("/notices", status_code=201)
+def post_notice(body: Notice, cafeteria=Depends(current_cafeteria), db=DB):
+    """품절과 상관없는 긴급공지를 오늘 날짜로 올린다. 날짜별로 적어서 다음 날이면 저절로 안 보인다."""
+    if body.meal_type not in cafeteria["meal_types"]:
+        raise HTTPException(400, f"이 식당에 없는 끼니입니다: {body.meal_type}")
+    return db.execute(
+        """INSERT INTO notices (cafeteria_id, date, meal_type, content) VALUES (%s, %s, %s, %s)
+           RETURNING id, meal_type, created_at AS at, content""",
+        (cafeteria["id"], today(), body.meal_type, body.content),
+    ).fetchone()
+
+
+@router.delete("/notices/{notice_id}", status_code=204)
+def take_down_notice(notice_id: int, cafeteria=Depends(current_cafeteria), db=DB):
+    # 남의 식당 공지나 이미 내린 공지면 아무것도 지워지지 않는다
+    db.execute("DELETE FROM notices WHERE id = %s AND cafeteria_id = %s", (notice_id, cafeteria["id"]))
     return Response(status_code=204)
 
 

@@ -1,4 +1,5 @@
 import os
+from datetime import timedelta
 
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///azik_test")
 
@@ -143,6 +144,74 @@ def test_sold_out_rejects_others_and_old_items(ctx):
     assert c.put(f"/api/owner/sold-outs/{six['today_item']}", json={}, headers=prof["auth"]).status_code == 404
     assert c.delete(f"/api/owner/sold-outs/{six['today_item']}", headers=prof["auth"]).status_code == 404
     assert c.put(f"/api/owner/sold-outs/{six['old_item']}", json={}, headers=six["auth"]).status_code == 400
+
+
+# ---------- 긴급공지 (품절과 상관없는 소식) ----------
+
+def meals_today(c, cid):
+    body = c.get("/api/menus", params={"cafeteria_id": cid}).json()
+    return {m["meal_type"]: m for m in body["days"][0]["cafeterias"][0]["meals"]}
+
+
+def test_notice_post_show_and_take_down(ctx, ai):
+    c, cafs = ctx
+    six, prof = cafs["6호관"], cafs["교수회관"]
+    post = lambda meal, content: c.post("/api/owner/notices", json={"meal_type": meal, "content": content}, headers=six["auth"])
+    assert meals_today(c, six["id"])["lunch"]["notices"] == []
+    assert "dinner" not in meals_today(c, six["id"])  # 오늘 저녁은 메뉴도 사진도 없다
+
+    r = post("lunch", "  배식이 10분 늦어져요 ")
+    assert r.status_code == 201
+    first = r.json()
+    assert first == {"id": first["id"], "meal_type": "lunch", "at": first["at"], "content": "배식이 10분 늦어져요"}  # 앞뒤 빈칸은 뗀다
+    assert first["at"].endswith("+09:00")
+    second = post("lunch", "오늘 점심은 13시에 마감해요").json()
+    late = post("dinner", "오늘 저녁은 쉬어요").json()
+
+    shown = lambda n: {k: n[k] for k in ("id", "at", "content")}
+    meals = meals_today(c, six["id"])
+    assert meals["lunch"]["notices"] == [shown(first), shown(second)]  # 끼니별로, 올린 순서대로
+    # 메뉴가 없는 끼니도 공지가 있으면 학생 화면에 나온다
+    assert (meals["dinner"]["items"], meals["dinner"]["notices"]) == ([], [shown(late)])
+    assert all(m["notices"] == [] for m in meals_today(c, prof["id"]).values())  # 다른 식당에는 안 보인다
+
+    ai.answer = "네"
+    assert c.post("/api/chat", json={"message": "공지 있어?"},
+                  headers={"X-Client-Id": "00000000-0000-4000-8000-00000000000a"}).status_code == 200
+    assert "오늘 저녁은 쉬어요" in ai.calls[-1][1]  # 챗봇도 공지를 안다
+
+    # 남의 식당 공지는 내려지지 않는다
+    assert c.delete(f"/api/owner/notices/{first['id']}", headers=prof["auth"]).status_code == 204
+    assert len(meals_today(c, six["id"])["lunch"]["notices"]) == 2
+    for n in (first, second, late):
+        assert c.delete(f"/api/owner/notices/{n['id']}", headers=six["auth"]).status_code == 204
+    assert c.delete(f"/api/owner/notices/{first['id']}", headers=six["auth"]).status_code == 204  # 이미 내린 공지를 또 내려도 된다
+    meals = meals_today(c, six["id"])
+    assert meals["lunch"]["notices"] == [] and "dinner" not in meals
+
+
+def test_notice_shows_only_on_its_day(ctx):
+    c, cafs = ctx
+    six = cafs["6호관"]
+    yesterday = today() - timedelta(days=1)
+    with connect() as conn:
+        conn.execute("INSERT INTO notices (cafeteria_id, date, meal_type, content) VALUES (%s, %s, 'lunch', '어제 공지')", (six["id"], yesterday))
+    assert meals_today(c, six["id"])["lunch"]["notices"] == []
+    body = c.get("/api/menus", params={"from": yesterday, "to": today(), "cafeteria_id": six["id"]}).json()
+    assert [[n["content"] for m in d["cafeterias"][0]["meals"] for n in m["notices"]] for d in body["days"]] == [["어제 공지"], []]
+
+
+def test_notice_rules(ctx):
+    c, cafs = ctx
+    six, prof = cafs["6호관"], cafs["교수회관"]
+    post = lambda meal, content, caf=six: c.post("/api/owner/notices", json={"meal_type": meal, "content": content}, headers=caf["auth"])
+    assert c.post("/api/owner/notices", json={"meal_type": "lunch", "content": "x"}).status_code == 401  # 로그인 필요
+    assert post("lunch", "   ").status_code == 422  # 빈 공지
+    assert post("lunch", "가" * 101).status_code == 422  # 100자까지
+    assert post("dinner", "x", prof).status_code == 400  # 교수회관에는 저녁이 없다
+    r = post("lunch", "가" * 100, prof)  # 고정 메뉴 식당도 올릴 수 있다
+    assert r.status_code == 201
+    assert c.delete(f"/api/owner/notices/{r.json()['id']}", headers=prof["auth"]).status_code == 204
 
 
 # ---------- 메뉴 저장 ----------
