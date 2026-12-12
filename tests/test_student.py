@@ -55,11 +55,13 @@ def test_cafeterias(client):
 
 def test_seed_again_fills_details_without_duplicates(client):
     with connect() as conn:
-        conn.execute("UPDATE cafeterias SET location = NULL")
+        conn.execute("UPDATE cafeterias SET location = NULL, meal_types = '{lunch}'")
         assert seed(conn) == []  # 식당은 다시 만들지 않는다
     body = client.get("/api/cafeterias").json()
     assert body[1]["location"] == "기숙사 6호관 지하 1층"
     assert len(body[1]["meal_hours"]) == 5
+    # 나중에 더한 끼니(1호관 간편식)도 이미 있는 식당에 들어간다
+    assert body[2]["meal_types"] == ["simple", "breakfast", "lunch", "dinner"]
 
 
 def test_fixed_menu_only_on_open_weekdays(client):

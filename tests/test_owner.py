@@ -38,6 +38,16 @@ def ctx():
         yield c, cafs
 
 
+@pytest.fixture
+def one_without_simple():
+    """1호관에 간편식이 없던 때처럼 만들어 '이 식당에 없는 끼니' 규칙을 본다."""
+    with connect() as conn:
+        conn.execute("UPDATE cafeterias SET meal_types = '{breakfast,lunch,dinner}' WHERE name = '1호관'")
+    yield
+    with connect() as conn:
+        seed(conn)
+
+
 def menus_of(c, cid, day):
     body = c.get("/api/menus", params={"date": day, "cafeteria_id": cid}).json()
     return {m["meal_type"]: m["items"] for m in body["days"][0]["cafeterias"][0]["meals"]}
@@ -252,16 +262,16 @@ def test_resaving_shown_menus_does_not_duplicate_fixed(ctx):
     assert len(menus_of(c, one["id"], day)["lunch"]) == 8
 
 
-def test_save_menus_rules(ctx):
+def test_save_menus_rules(ctx, one_without_simple):
     c, cafs = ctx
     item = {"date": "2026-03-02", "meal_type": "lunch", "name": "x"}
     assert c.put("/api/owner/menus", json={"items": [item]}, headers=cafs["교수회관"]["auth"]).status_code == 403
-    # 1호관은 간편식(simple)을 안 한다
+    # 이 식당에 없는 끼니
     simple = {**item, "meal_type": "simple"}
     assert c.put("/api/owner/menus", json={"items": [simple]}, headers=cafs["1호관"]["auth"]).status_code == 400
 
 
-def test_meal_notes(ctx):
+def test_meal_notes(ctx, one_without_simple):
     """안내 문구만 있는 끼니도 학생에게 보이고, 안내를 안 보낸 저장은 안내를 지우지 않는다."""
     c, cafs = ctx
     six, day = cafs["6호관"], "2026-03-08"
@@ -360,10 +370,10 @@ def test_photo_upload_and_replace(ctx, fake_s3):
     assert lunch["photo_url"] == r2.json()["photo_url"] != r.json()["photo_url"]
 
 
-def test_photo_rules(ctx, fake_s3):
+def test_photo_rules(ctx, fake_s3, one_without_simple):
     c, cafs = ctx
     assert upload(c, cafs["교수회관"], JPG).status_code == 403
-    assert upload(c, cafs["1호관"], JPG, meal="simple").status_code == 400  # 1호관은 간편식 없음
+    assert upload(c, cafs["1호관"], JPG, meal="simple").status_code == 400  # 이 식당에 없는 끼니
     assert upload(c, cafs["6호관"], b"GIF89a" + b"0" * 100).status_code == 400  # jpg/png만
     assert upload(c, cafs["6호관"], JPG + b"0" * (10 * 1024 * 1024)).status_code == 413  # 10MB 초과
     assert fake_s3 == []
@@ -456,7 +466,7 @@ def test_sheet_sync(ctx, ai, sheet):
 
 # ---------- 메뉴판 → 메뉴 초안 ----------
 
-def test_menu_parse(ctx, ai):
+def test_menu_parse(ctx, ai, one_without_simple):
     c, cafs = ctx
     one = cafs["1호관"]["auth"]
     ai.answer = gemini._Draft(meals=[
@@ -472,7 +482,11 @@ def test_menu_parse(ctx, ai):
 
     r = c.post("/api/owner/menus/parse", files={"image": ("m.jpg", JPG)}, headers=one)
     assert r.status_code == 200
-    assert ai.calls[-1][0].inline_data.mime_type == "image/jpeg"
+    assert [p.inline_data.mime_type for p in ai.calls[-1][0]] == ["image/jpeg"]
+    # 1호관처럼 끼니마다 한 장씩인 사진을 한 번에 읽는다
+    r = c.post("/api/owner/menus/parse", files=[("image", ("a.jpg", JPG)), ("image", ("b.png", PNG))], headers=one)
+    assert r.status_code == 200
+    assert [p.inline_data.mime_type for p in ai.calls[-1][0]] == ["image/jpeg", "image/png"]
 
 
 def test_menu_parse_rules(ctx, ai):
@@ -482,6 +496,7 @@ def test_menu_parse_rules(ctx, ai):
     assert c.post("/api/owner/menus/parse", data={"text": "  "}, headers=one).status_code == 400  # 아무것도 없음
     assert c.post("/api/owner/menus/parse", data={"text": "x"}, files={"image": ("m.jpg", JPG)}, headers=one).status_code == 400  # 둘 다
     assert c.post("/api/owner/menus/parse", files={"image": ("m.gif", b"GIF89a0")}, headers=one).status_code == 400
+    assert c.post("/api/owner/menus/parse", files=[("image", ("m.jpg", JPG))] * 11, headers=one).status_code == 400  # 10장까지
     assert c.post("/api/owner/menus/parse", data={"text": "x"}).status_code == 401
     assert c.post("/api/owner/menus/parse", data={"text": "x"}, headers=one).status_code == 503  # 제미나이 무응답
     assert ai.calls == [("x", ai.calls[0][1])]  # 규칙에 걸린 요청은 제미나이를 부르지 않는다
