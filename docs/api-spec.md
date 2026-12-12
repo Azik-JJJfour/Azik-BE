@@ -49,7 +49,7 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
     "open_weekdays": [1, 2, 3, 4, 5],
     "location": "교수회관",
     "meal_hours": [
-      { "meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00", "price_label": "8,000원 (구성원 7,000원)" }
+      { "meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00", "price_label": "8,000원 (잇츠미 조합원 7,000원)" }
     ]
   }
 ]
