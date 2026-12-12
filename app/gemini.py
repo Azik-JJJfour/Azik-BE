@@ -89,21 +89,23 @@ PARSE_OPTIONS = {
 }
 
 
-def parse_menu(source: str | tuple[bytes, str], meal_types: list[str], today: date) -> tuple[list[DraftItem], list[DraftNote]]:
-    """메뉴판 사진((내용, 종류)) 또는 글을 읽어 메뉴와 안내 문구 초안을 만든다. 이 식당에 없는 끼니는 뺀다."""
+def parse_menu(source: str | list[tuple[bytes, str]], meal_types: list[str], today: date) -> tuple[list[DraftItem], list[DraftNote]]:
+    """메뉴판 사진 여러 장([(내용, 종류)]) 또는 글을 읽어 메뉴와 안내 문구 초안을 만든다. 이 식당에 없는 끼니는 뺀다."""
     meal_list = ", ".join(f"{m}({MEAL_NAMES[m]})" for m in meal_types)
+    simple_rule = " '간편식'이나 'Take out'이 적힌 아침 메뉴는 조식이 아니라 simple이다." if "simple" in meal_types else ""
     system = f"""너는 대학 식당 메뉴판을 읽어 메뉴 목록으로 옮긴다. 오늘은 {today.isoformat()}({"월화수목금토일"[today.weekday()]})이다.
 - 날짜가 적혀 있으면 요일보다 날짜를 따른다. 연도가 없으면 오늘과 가장 가까운 해로 한다.
 - 날짜 없이 요일만 적혀 있으면 오늘이거나 오늘 이후로 가장 가까운 그 요일 날짜로 바꾼다. 지난 날짜로 만들지 않는다 (예: 오늘이 목요일이면 '목'은 오늘, '월'은 다음 주 월요일).
 - 날짜가 아예 없으면 오늘 날짜로 한다.
-- 이 식당의 끼니: {meal_list}. 메뉴판의 아침/점심/저녁 등은 이 값 중 하나로 맞춘다.
+- 이 식당의 끼니: {meal_list}. 메뉴판의 아침/점심/저녁, Breakfast/Lunch/Dinner 등은 이 값 중 하나로 맞춘다.{simple_rule}
+- 사진이 여러 장이면 장마다 적힌 날짜·끼니로 나눠 모두 옮긴다. 한 장에 끼니 하나만 있을 수도, 한 주치 표가 있을 수도 있다.
 - 날짜·끼니마다 메뉴 이름을 names에 모은다. 메뉴판에 적힌 순서를 지키고, 가격·칼로리·원산지는 빼고 이름만 적는다.
 - 한 줄에 적힌 메뉴는 '&'나 '*'로 이어져 있어도 나누지 않고 그대로 하나로 적는다. 흔히 보는 메뉴와 달라도 적힌 글자 그대로 옮긴다.
 - 칸 안에 적힌 메뉴가 아닌 글(행사 이름, 수량 안내, 운영 안내문, '미운영')은 names가 아니라 그 날짜·끼니의 note에 적는다. ♥·★ 같은 장식은 빼고, 줄이 나뉜 한 문장은 이어 쓰고, 서로 다른 안내는 ' · '로 잇는다 (예: '♥천원의아침밥♥' '★50개 한정★' → '천원의아침밥 · 50개 한정'). 안내가 없으면 note는 null이다.
 - 메뉴 없이 안내만 있는 칸도 names를 비우고 note를 적어 만든다. 여러 끼니에 걸친 칸('미운영' 등)이면 그 끼니마다 만든다.
-- 표 바깥의 글(제목, 맨 아래 안내)은 옮기지 않는다.
+- 표 바깥의 글(제목, 맨 아래 안내)과 '오늘의 정식', '재료 소진 시 메뉴 변경' 같은 늘 붙는 글은 옮기지 않는다.
 - 메뉴판에 없는 것은 지어내지 않는다."""
-    contents = source if isinstance(source, str) else types.Part.from_bytes(data=source[0], mime_type=source[1])
+    contents = source if isinstance(source, str) else [types.Part.from_bytes(data=d, mime_type=t) for d, t in source]
     draft = _ask(contents, system, _Draft, **PARSE_OPTIONS)
     meals = [m for m in draft.meals if m.meal_type in meal_types]
     items = [DraftItem(date=m.date, meal_type=m.meal_type, name=n.strip()[:100]) for m in meals for n in m.names if n.strip()]
