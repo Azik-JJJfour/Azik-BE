@@ -83,12 +83,13 @@ def get_menus(
     for r in db.execute("SELECT * FROM notices WHERE date BETWEEN %(start)s AND %(end)s ORDER BY created_at, id", p):
         notices.setdefault((r["cafeteria_id"], r["date"], r["meal_type"]), []).append(
             {"id": r["id"], "at": r["created_at"], "content": r["content"]})
-    photos = {
-        (r["cafeteria_id"], r["date"], r["meal_type"]): r
-        for r in db.execute(
-            "SELECT cafeteria_id, date, meal_type, image_url, created_at FROM food_photos WHERE date BETWEEN %(start)s AND %(end)s OR date IS NULL", p
-        )
-    }
+    photos = {}  # (식당, 날짜, 끼니) → 대표 사진이 맨 앞, 나머지는 올린 순서
+    for r in db.execute(
+        """SELECT id, cafeteria_id, date, meal_type, image_url, created_at, is_main FROM food_photos
+           WHERE date BETWEEN %(start)s AND %(end)s OR date IS NULL ORDER BY is_main DESC, created_at, id""", p
+    ):
+        photos.setdefault((r["cafeteria_id"], r["date"], r["meal_type"]), []).append(
+            {"id": r["id"], "url": r["image_url"], "at": r["created_at"]})
     notes = {
         (r["cafeteria_id"], r["date"], r["meal_type"]): r["note"]
         for r in db.execute("SELECT * FROM meal_notes WHERE date BETWEEN %(start)s AND %(end)s", p)
@@ -108,17 +109,19 @@ def get_menus(
                 todays = [i for i in mine if i["date"] == d]
                 if open_today:
                     todays += [i for i in mine if i["date"] is None]
-                photo = photos.get((c["id"], d, mt)) or (photos.get((c["id"], None, mt)) if open_today else None)
+                pics = photos.get((c["id"], d, mt)) or (photos.get((c["id"], None, mt), []) if open_today else [])
                 posted = notices.get((c["id"], d, mt), [])
                 note = notes.get((c["id"], d, mt))
                 # 메뉴가 없는 끼니도 공지("오늘 저녁은 쉬어요")나 안내("미운영")가 있으면 내보낸다
-                if todays or photo or posted or note:
+                if todays or pics or posted or note:
                     meals.append({
                         "meal_type": mt,
                         "note": note,
                         "notices": posted,
-                        "photo_url": photo and photo["image_url"],
-                        "photo_uploaded_at": photo and photo["created_at"],
+                        # 대표 사진. 사진을 여러 장 보여주지 않는 곳(홈 카드, MCP)은 이것만 쓴다
+                        "photo_url": pics[0]["url"] if pics else None,
+                        "photo_uploaded_at": pics[0]["at"] if pics else None,
+                        "photos": pics,
                         "items": [{"id": i["id"], "name": i["name"], "corner": i["corner"], "fixed": i["date"] is None,
                                    "sold_out": sold_outs.get((i["id"], d))}
                                   for i in todays],

@@ -252,6 +252,9 @@ def put_photo(key: str, data: bytes, content_type: str) -> str:
     return f"https://{S3_BUCKET}.s3.{AWS_REGION}.amazonaws.com/{key}"
 
 
+MAX_MEAL_PHOTOS = 5
+
+
 @router.post("/photos", status_code=201)
 def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=Depends(current_cafeteria), db=DB):
     if cafeteria["menu_fixed"]:
@@ -260,15 +263,38 @@ def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {meal_type}")
     data, ext, content_type = read_image(image)
     day = today()
-    # 무작위 꼬리를 붙여 사진을 바꾸면 주소도 바뀌게 한다 (휴대폰이 예전 사진을 기억해 두고 보여주지 않도록)
-    # ponytail: 바뀐 옛 사진은 S3에 남는다. 저장 비용이 신경 쓰이면 S3 수명 주기 규칙으로 지운다
+    count = db.execute("SELECT count(*) AS n FROM food_photos WHERE cafeteria_id = %s AND date = %s AND meal_type = %s",
+                       (cafeteria["id"], day, meal_type)).fetchone()["n"]
+    if count >= MAX_MEAL_PHOTOS:
+        raise HTTPException(409, f"사진은 끼니마다 {MAX_MEAL_PHOTOS}장까지 올릴 수 있습니다. 한 장을 지우고 올려 주세요.")
+    # 같은 끼니에 여러 장이 쌓이므로 무작위 꼬리로 이름이 겹치지 않게 한다
     url = put_photo(f"photos/{cafeteria['id']}/{day}-{meal_type}-{secrets.token_hex(4)}.{ext}", data, content_type)
-    db.execute(
-        """INSERT INTO food_photos (cafeteria_id, date, meal_type, image_url) VALUES (%s, %s, %s, %s)
-           ON CONFLICT (cafeteria_id, date, meal_type) DO UPDATE SET image_url = EXCLUDED.image_url, created_at = now()""",
+    # 대표를 고르기 전에는 먼저 올린 사진이 대표다 (조회할 때 올린 순서로 정렬)
+    photo_id = db.execute(
+        "INSERT INTO food_photos (cafeteria_id, date, meal_type, image_url) VALUES (%s, %s, %s, %s) RETURNING id",
         (cafeteria["id"], day, meal_type, url),
-    )
-    return {"meal_type": meal_type, "photo_url": url}
+    ).fetchone()["id"]
+    return {"id": photo_id, "meal_type": meal_type, "photo_url": url}
+
+
+@router.put("/photos/{photo_id}/main", status_code=204)
+def set_main_photo(photo_id: int, cafeteria=Depends(current_cafeteria), db=DB):
+    """같은 날 같은 끼니 사진 중 이 사진을 대표로 정한다. 학생 화면에서 맨 앞에 보인다."""
+    photo = db.execute("SELECT date, meal_type FROM food_photos WHERE id = %s AND cafeteria_id = %s AND date IS NOT NULL",
+                       (photo_id, cafeteria["id"])).fetchone()
+    if not photo:
+        raise HTTPException(404, "사진을 찾을 수 없습니다.")
+    db.execute("UPDATE food_photos SET is_main = (id = %s) WHERE cafeteria_id = %s AND date = %s AND meal_type = %s",
+               (photo_id, cafeteria["id"], photo["date"], photo["meal_type"]))
+    return Response(status_code=204)
+
+
+@router.delete("/photos/{photo_id}", status_code=204)
+def delete_photo(photo_id: int, cafeteria=Depends(current_cafeteria), db=DB):
+    # 남의 식당 사진이나 이미 지운 사진이면 아무것도 지워지지 않는다. 대표를 지우면 남은 사진 중 먼저 올린 것이 대표가 된다
+    # ponytail: S3의 파일은 남는다. 저장 비용이 신경 쓰이면 S3 수명 주기 규칙으로 지운다
+    db.execute("DELETE FROM food_photos WHERE id = %s AND cafeteria_id = %s AND date IS NOT NULL", (photo_id, cafeteria["id"]))
+    return Response(status_code=204)
 
 
 @router.get("/feedbacks")
