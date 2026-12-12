@@ -72,6 +72,7 @@ def test_dated_menu_with_sold_out_and_photo(client):
     lunch = meals_of(client.get("/api/menus", params={"date": TUE}).json(), "6호관")["lunch"]
     assert lunch["photo_url"] == "https://x/6.jpg"
     assert lunch["photo_uploaded_at"].endswith("+09:00")
+    assert [p["url"] for p in lunch["photos"]] == ["https://x/6.jpg"]
     assert meals_of(client.get("/api/menus", params={"date": TUE}).json(), "1호관")["lunch"]["photo_uploaded_at"] is None
     tteok, soup = lunch["items"]
     assert (tteok["name"], tteok["sold_out"]["substitute"]) == ("떡갈비", "돈가스")

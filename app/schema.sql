@@ -37,8 +37,7 @@ CREATE TABLE IF NOT EXISTS food_photos (
     date         date,  -- NULL = 고정 사진
     meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
     image_url    text NOT NULL,
-    created_at   timestamptz NOT NULL DEFAULT now(),
-    UNIQUE NULLS NOT DISTINCT (cafeteria_id, date, meal_type)
+    created_at   timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS feedbacks (
@@ -94,3 +93,7 @@ CREATE TABLE IF NOT EXISTS meal_notes (
 -- 이미 만들어진 표에 나중에 더한 칸 (CREATE TABLE IF NOT EXISTS는 있는 표를 건드리지 않아서 따로 더한다)
 ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS location text;
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS corner text;  -- 교수회관 "돌담 밥상" / "돌담 국수"
+-- 끼니마다 사진을 여러 장 올리고 그중 한 장을 대표로 고른다 (예전에는 끼니마다 1장이라 다시 올리면 바뀌었다)
+ALTER TABLE food_photos DROP CONSTRAINT IF EXISTS food_photos_cafeteria_id_date_meal_type_key;
+ALTER TABLE food_photos ADD COLUMN IF NOT EXISTS is_main boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS food_photos_cafeteria_date ON food_photos (cafeteria_id, date);

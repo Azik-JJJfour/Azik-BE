@@ -345,19 +345,40 @@ def upload(c, caf, data, meal="lunch", name="a.jpg"):
     return c.post("/api/owner/photos", data={"meal_type": meal}, files={"image": (name, data)}, headers=caf["auth"])
 
 
-def test_photo_upload_and_replace(ctx, fake_s3):
+def test_photos_several_with_main(ctx, fake_s3):
     c, cafs = ctx
     six = cafs["6호관"]
+
+    def lunch():
+        body = c.get("/api/menus", params={"cafeteria_id": six["id"]}).json()
+        return next(m for m in body["days"][0]["cafeterias"][0]["meals"] if m["meal_type"] == "lunch")
+
     r = upload(c, six, JPG)
     assert r.status_code == 201
     assert r.json()["meal_type"] == "lunch"
     assert fake_s3[0][1] == "image/jpeg"
-    # 같은 끼니에 다시 올리면 새 사진으로 바뀐다
-    r2 = upload(c, six, PNG, name="b.png")
-    assert fake_s3[1][1] == "image/png"
-    body = c.get("/api/menus", params={"cafeteria_id": six["id"]}).json()
-    lunch = next(m for m in body["days"][0]["cafeterias"][0]["meals"] if m["meal_type"] == "lunch")
-    assert lunch["photo_url"] == r2.json()["photo_url"] != r.json()["photo_url"]
+    # 같은 끼니에 더 올리면 쌓이고, 대표를 고르기 전에는 먼저 올린 사진이 대표다
+    ids = [r.json()["id"]] + [upload(c, six, PNG, name="b.png").json()["id"] for _ in range(4)]
+    assert [p["id"] for p in lunch()["photos"]] == ids
+    assert lunch()["photo_url"] == r.json()["photo_url"]
+    assert upload(c, six, JPG).status_code == 409  # 끼니마다 5장까지
+    assert len(fake_s3) == 5
+
+    # 대표를 고르면 맨 앞에 오고 photo_url도 그 사진이 된다
+    assert c.put(f"/api/owner/photos/{ids[2]}/main", headers=six["auth"]).status_code == 204
+    assert [p["id"] for p in lunch()["photos"]] == [ids[2], ids[0], ids[1], ids[3], ids[4]]
+    assert lunch()["photo_url"] == lunch()["photos"][0]["url"]
+    # 남의 식당 사진은 대표로 고르거나 지울 수 없다
+    assert c.put(f"/api/owner/photos/{ids[0]}/main", headers=cafs["1호관"]["auth"]).status_code == 404
+    assert c.delete(f"/api/owner/photos/{ids[0]}", headers=cafs["1호관"]["auth"]).status_code == 204
+    assert len(lunch()["photos"]) == 5
+
+    # 대표를 지우면 남은 사진 중 먼저 올린 것이 대표가 된다
+    assert c.delete(f"/api/owner/photos/{ids[2]}", headers=six["auth"]).status_code == 204
+    assert [p["id"] for p in lunch()["photos"]] == [ids[0], ids[1], ids[3], ids[4]]
+    for i in ids:
+        c.delete(f"/api/owner/photos/{i}", headers=six["auth"])
+    assert lunch()["photo_url"] is None and lunch()["photos"] == []
 
 
 def test_photo_rules(ctx, fake_s3):
