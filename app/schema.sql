@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS meal_hours (
     weekdays     smallint[] NOT NULL,  -- 1=월 … 7=일
     open_time    time NOT NULL,
     close_time   time NOT NULL,
-    price_label  text  -- "6,000원", "8,000원 (구성원 7,000원)"
+    price_label  text  -- "6,000원", "8,000원 (잇츠미 조합원 7,000원)"
 );
 
 -- 품절과 상관없는 긴급공지. 끼니마다 여러 개 올릴 수 있고, 날짜별로 적어서 다음 날이면 저절로 안 보인다
