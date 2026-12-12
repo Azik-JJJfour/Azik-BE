@@ -16,7 +16,7 @@ CAFETERIAS = [
     # name, menu_fixed, meal_types, close_time, open_weekdays
     ("교수회관", True, ["lunch"], "15:00", [1, 2, 3, 4, 5]),
     ("6호관", False, ["simple", "breakfast", "lunch", "dinner"], "19:00", [1, 2, 3, 4, 5, 6, 7]),
-    ("1호관", False, ["breakfast", "lunch", "dinner"], "19:00", [1, 2, 3, 4, 5, 6, 7]),
+    ("1호관", False, ["simple", "breakfast", "lunch", "dinner"], "19:00", [1, 2, 3, 4, 5, 6, 7]),
 ]
 
 FIXED_MENUS = {
@@ -46,6 +46,8 @@ MEAL_HOURS = {
         ("dinner", EVERYDAY, "17:00", "19:00", "6,000원"),
     ],
     "1호관": [
+        # 천원의아침밥 간편식(Take out). 메뉴판에 시간·가격이 따로 없어 조식과 같게 둔다
+        ("simple", [1, 2, 3, 4, 5, 7], "07:30", "09:30", "1,000원"),
         ("breakfast", [1, 2, 3, 4, 5, 7], "07:30", "09:30", "1,000원"),
         ("lunch", EVERYDAY, "11:00", "14:00", "6,000원"),
         ("dinner", EVERYDAY, "17:00", "19:00", "6,000원"),
@@ -59,8 +61,10 @@ CORNERS = {  # 교수회관 고정 메뉴 이름 → 코너
 
 
 def fill_details(conn):
-    """위치·운영 시간·메뉴 코너를 위 값으로 맞춘다. 몇 번을 실행해도 결과가 같다."""
+    """끼니·위치·운영 시간·메뉴 코너를 위 값으로 맞춘다. 몇 번을 실행해도 결과가 같다."""
     ids = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM cafeterias")}
+    for name, _, meal_types, _, _ in CAFETERIAS:
+        conn.execute("UPDATE cafeterias SET meal_types = %s WHERE id = %s", (meal_types, ids[name]))
     for name, location in LOCATIONS.items():
         conn.execute("UPDATE cafeterias SET location = %s WHERE id = %s", (location, ids[name]))
     for name, hours in MEAL_HOURS.items():
@@ -104,6 +108,6 @@ if __name__ == "__main__":
     with connect() as conn:
         created = seed(conn)
     if not created:
-        print("이미 식당이 들어 있어서 위치·운영 시간·메뉴 코너만 맞췄어요.")
+        print("이미 식당이 들어 있어서 끼니·위치·운영 시간·메뉴 코너만 맞췄어요.")
     for name, slug, pin in created:
         print(f"{name}\t링크: /owner/login/{slug}\tPIN: {pin}")
