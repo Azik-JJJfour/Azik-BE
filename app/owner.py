@@ -226,18 +226,22 @@ def read_image(image: UploadFile) -> tuple[bytes, str, str]:
     raise HTTPException(400, "jpg 또는 png 사진만 올릴 수 있습니다.")
 
 
+MAX_PARSE_IMAGES = 10  # 1호관은 끼니마다 사진 한 장이라 한 주치를 한 번에 올리지는 않는다
+
+
 @router.post("/menus/parse")
-def parse_menus(image: UploadFile | None = File(None), text: str | None = Form(None, max_length=5000),
+def parse_menus(image: list[UploadFile] | None = File(None), text: str | None = Form(None, max_length=5000),
                 cafeteria=Depends(current_cafeteria)):
-    """메뉴판 사진이나 글을 읽어 메뉴 초안만 돌려준다. 저장은 PUT /menus로."""
+    """메뉴판 사진(여러 장 가능)이나 글을 읽어 메뉴 초안만 돌려준다. 저장은 PUT /menus로."""
     if cafeteria["menu_fixed"]:
         raise HTTPException(403, "고정 메뉴 식당은 메뉴를 등록하지 않습니다.")
     has_text = bool(text and text.strip())
-    if (image is not None) == has_text:
+    if bool(image) == has_text:
         raise HTTPException(400, "메뉴판 사진이나 글 중 하나만 보내 주세요.")
-    if image is not None:
-        data, _, content_type = read_image(image)
-        source = (data, content_type)
+    if image:
+        if len(image) > MAX_PARSE_IMAGES:
+            raise HTTPException(400, f"사진은 한 번에 {MAX_PARSE_IMAGES}장까지 올릴 수 있습니다.")
+        source = [(data, content_type) for data, _, content_type in map(read_image, image)]
     else:
         source = text
     items, notes = gemini.parse_menu(source, cafeteria["meal_types"], today())
