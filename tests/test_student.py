@@ -55,11 +55,13 @@ def test_cafeterias(client):
 
 def test_seed_again_fills_details_without_duplicates(client):
     with connect() as conn:
-        conn.execute("UPDATE cafeterias SET location = NULL")
+        conn.execute("UPDATE cafeterias SET location = NULL, meal_types = '{lunch}'")
         assert seed(conn) == []  # 식당은 다시 만들지 않는다
     body = client.get("/api/cafeterias").json()
     assert body[1]["location"] == "기숙사 6호관 지하 1층"
     assert len(body[1]["meal_hours"]) == 5
+    # 나중에 더한 끼니(1호관 간편식)도 이미 있는 식당에 들어간다
+    assert body[2]["meal_types"] == ["simple", "breakfast", "lunch", "dinner"]
 
 
 def test_fixed_menu_only_on_open_weekdays(client):
@@ -72,6 +74,7 @@ def test_dated_menu_with_sold_out_and_photo(client):
     lunch = meals_of(client.get("/api/menus", params={"date": TUE}).json(), "6호관")["lunch"]
     assert lunch["photo_url"] == "https://x/6.jpg"
     assert lunch["photo_uploaded_at"].endswith("+09:00")
+    assert [p["url"] for p in lunch["photos"]] == ["https://x/6.jpg"]
     assert meals_of(client.get("/api/menus", params={"date": TUE}).json(), "1호관")["lunch"]["photo_uploaded_at"] is None
     tteok, soup = lunch["items"]
     assert (tteok["name"], tteok["sold_out"]["substitute"]) == ("떡갈비", "돈가스")
