@@ -46,7 +46,7 @@ def test_cafeterias(client):
     assert body[0] == {"id": body[0]["id"], "name": "교수회관", "menu_fixed": True, "meal_types": ["lunch"],
                        "close_time": "15:00", "open_weekdays": [1, 2, 3, 4, 5], "location": "교수회관",
                        "meal_hours": [{"meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00",
-                                       "price_label": "8,000원 (구성원 7,000원)"}]}
+                                       "price_label": "8,000원 (잇츠미 조합원 7,000원)"}]}
     # 6호관 점심은 주말에 일찍 끝나서 두 줄, 끼니 순서대로
     six = body[1]["meal_hours"]
     assert [h["meal_type"] for h in six] == ["simple", "breakfast", "lunch", "lunch", "dinner"]
