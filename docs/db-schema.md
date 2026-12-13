@@ -48,6 +48,7 @@ erDiagram
         date date "NULL = 고정 사진"
         text meal_type
         text image_url
+        bool is_main
     }
     feedbacks {
         int id PK
@@ -159,8 +160,9 @@ erDiagram
 | meal_type | text | NOT NULL | 등록 화면에서 고른 버튼 |
 | image_url | text | NOT NULL | S3 주소 |
 | created_at | timestamptz | NOT NULL, 기본 now() | |
+| is_main | boolean | NOT NULL, 기본 false | 식당이 고른 대표 사진. 학생 화면에서 맨 앞에 보인다 |
 
-- UNIQUE `(cafeteria_id, date, meal_type)` — 한 끼니에 사진 1장. 다시 올리면 **새 사진으로 바꾼다**
+- 한 끼니에 사진 **5장까지** (서버가 막는다). 대표를 고르지 않았으면 먼저 올린 사진이 대표다
 
 ## 5. `feedbacks` — 학생 의견 · 서비스 건의
 
