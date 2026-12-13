@@ -1,4 +1,5 @@
 """제미나이 호출 모음. 열쇠는 GEMINI_API_KEY 환경변수에서 SDK가 알아서 읽는다."""
+import logging
 import os
 from datetime import date
 from functools import cache
@@ -9,8 +10,10 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+# 쉼표로 여러 개를 적으면 앞에서부터 묻는다. 앞 모델이 붐비거나 한도가 차면 다음 모델로 넘어간다 (한도는 모델마다 따로다)
+MODELS = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite").replace(" ", "").split(",")
 TIMEOUT_MS = 20_000
+log = logging.getLogger(__name__)
 
 
 @cache
@@ -19,18 +22,23 @@ def _client():
 
 
 def _ask(contents, system: str, schema=None, **options):
-    """제미나이에 묻고 답을 돌려준다. schema를 주면 그 모양으로 읽은 값을, 아니면 글을 돌려준다. 실패하면 503."""
+    """제미나이에 묻고 답을 돌려준다. schema를 주면 그 모양으로 읽은 값을, 아니면 글을 돌려준다.
+    MODELS 순서대로 묻다가 처음 받은 답을 돌려주고, 모두 실패하면 503."""
     config = types.GenerateContentConfig(system_instruction=system, **options)
     if schema:
         config.response_mime_type, config.response_schema = "application/json", schema
-    try:
-        r = _client().models.generate_content(model=MODEL, contents=contents, config=config)
-        out = r.parsed if schema else r.text.strip()
-    except Exception:
-        out = None
-    if out is None or out == "":
-        raise HTTPException(503, "AI가 잠시 응답하지 않아요. 조금 뒤에 다시 해 주세요.")
-    return out
+    # ponytail: 앞 모델이 답 없이 시간을 다 쓰면 그만큼 더 기다린다 (최악: 제한 시간 × 모델 수). 길게 느껴지면 TIMEOUT_MS를 줄인다
+    for model in MODELS:
+        try:
+            r = _client().models.generate_content(model=model, contents=contents, config=config)
+            out = r.parsed if schema else r.text.strip()
+        except Exception as e:
+            log.warning("제미나이 %s 실패, 다음 모델로 넘어감: %s", model, e)
+            continue
+        if out is not None and out != "":
+            return out
+        log.warning("제미나이 %s가 빈 답을 줌, 다음 모델로 넘어감", model)
+    raise HTTPException(503, "AI가 잠시 응답하지 않아요. 조금 뒤에 다시 해 주세요.")
 
 
 # ---------- 의견 1차 필터 ----------
@@ -82,7 +90,7 @@ MEAL_NAMES = {"simple": "간편식", "breakfast": "조식", "lunch": "중식", "
 
 
 # 한 주치 식단표는 옮겨 적을 글이 많아 챗봇보다 오래 기다린다.
-# 생각을 줄여도(low) 정확도는 같고 시간은 절반(33초 → 16초)이었다. GEMINI_MODEL을 바꿀 때는 이 설정을 받는 모델인지 확인한다
+# 생각을 줄여도(low) 정확도는 같고 시간은 절반(33초 → 16초)이었다. GEMINI_MODEL을 바꿀 때는 적은 모델 모두가 이 설정을 받는지 확인한다
 PARSE_OPTIONS = {
     "http_options": types.HttpOptions(timeout=90_000),
     "thinking_config": types.ThinkingConfig(thinking_level="low"),

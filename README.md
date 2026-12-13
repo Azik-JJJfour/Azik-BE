@@ -20,7 +20,7 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`(`azik-food-photos-jnu`, 서울 지역, `photos/` 폴더만 공개 읽기), `AWS_REGION`(기본 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
 접속 키 파일(`*accessKeys.csv`)은 깃에 올라가지 않게 막아 두었다. 절대 커밋하지 말 것.
 
-제미나이(챗봇·메뉴판 읽기·의견 필터)를 쓰려면 `GEMINI_API_KEY`가 필요하다 (Google AI Studio에서 발급). 모델은 `GEMINI_MODEL`로 바꿀 수 있다 (기본 `gemini-3.5-flash`).
+제미나이(챗봇·메뉴판 읽기·의견 필터)를 쓰려면 `GEMINI_API_KEY`가 필요하다 (Google AI Studio에서 발급). 모델은 `GEMINI_MODEL`로 바꿀 수 있다. 쉼표로 여러 개를 적으면 앞 모델이 붐비거나 한도가 찼을 때 다음 모델로 넘어간다 (기본 `gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite`).
 열쇠가 없거나 제미나이가 응답하지 않으면 챗봇·메뉴판 읽기는 `503`, 의견은 필터 없이 `pending`으로 저장된다.
 
 구글 시트(관리자가 의견을 보고 보류·반영을 고르는 곳)를 쓰려면:
