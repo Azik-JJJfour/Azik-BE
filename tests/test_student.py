@@ -29,7 +29,7 @@ def client():
         conn.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, 'lunch', '소고기무국', 2)", (six, TUE))
         conn.execute("INSERT INTO sold_outs (menu_item_id, date, substitute) VALUES (%s, %s, '돈가스')", (tteok, TUE))
         conn.execute("INSERT INTO food_photos (cafeteria_id, date, meal_type, image_url) VALUES (%s, %s, 'lunch', 'https://x/6.jpg')", (six, TUE))
-        # 1호관 화요일 점심 정식 1개 (상시 메뉴보다 앞에 나와야 함)
+        # 1호관 화요일 점심 정식 1개
         conn.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name) VALUES (%s, %s, 'lunch', '제육정식')", (one, TUE))
     with TestClient(app) as c:
         yield c
@@ -87,9 +87,26 @@ def test_fixed_menu_corners(client):
     assert [i["corner"] for i in items] == ["돌담 밥상"] * 4 + ["돌담 국수"] * 2
 
 
-def test_dated_items_come_before_fixed_items(client):
+def test_one_shows_only_daily_menu(client):
+    """1호관은 상시 메뉴 없이 식당이 올린 정식만 나온다."""
     lunch = meals_of(client.get("/api/menus", params={"date": TUE}).json(), "1호관")["lunch"]
-    assert [i["name"] for i in lunch["items"]][:2] == ["제육정식", "소불고기덮밥"]
+    assert [(i["name"], i["fixed"]) for i in lunch["items"]] == [("제육정식", False)]
+    assert meals_of(client.get("/api/menus", params={"date": MON}).json(), "1호관") == {}
+
+
+def test_old_one_fixed_menus_are_removed_on_start(client):
+    """예전에 넣은 1호관 상시 메뉴는 서버가 켜질 때 지워지고, 교수회관 고정 메뉴는 그대로다."""
+    with connect() as conn:
+        one = conn.execute("SELECT id FROM cafeterias WHERE name = '1호관'").fetchone()["id"]
+        item = conn.execute(
+            "INSERT INTO menu_items (cafeteria_id, date, meal_type, name) VALUES (%s, NULL, 'lunch', '소불고기덮밥') RETURNING id", (one,)
+        ).fetchone()["id"]
+        conn.execute("INSERT INTO sold_outs (menu_item_id, date) VALUES (%s, %s)", (item, TUE))
+    init_schema()
+    with connect() as conn:
+        assert not conn.execute("SELECT 1 FROM menu_items WHERE cafeteria_id = %s AND date IS NULL", (one,)).fetchone()
+        assert not conn.execute("SELECT 1 FROM sold_outs WHERE menu_item_id = %s", (item,)).fetchone()
+    assert len(meals_of(client.get("/api/menus", params={"date": MON}).json(), "교수회관")["lunch"]["items"]) == 6
 
 
 def test_range_and_filters(client):

@@ -245,23 +245,6 @@ def test_save_menus_replaces_only_given_dates(ctx):
     assert [i["name"] for i in menus_of(c, six["id"], "2026-03-03")["dinner"]] == ["카레"]
 
 
-def test_resaving_shown_menus_does_not_duplicate_fixed(ctx):
-    """1호관 편집 화면처럼 조회한 메뉴를 그대로 다시 저장해도 고정 메뉴가 늘지 않는다."""
-    c, cafs = ctx
-    one, day = cafs["1호관"], "2026-03-05"
-    lunch = menus_of(c, one["id"], day)["lunch"]
-    assert len(lunch) == 8 and all(i["fixed"] for i in lunch)
-    for _ in range(3):
-        names = [i["name"] for i in menus_of(c, one["id"], day)["lunch"] if i["name"] != "정식"] + ["정식"]
-        items = [{"date": day, "meal_type": "lunch", "name": n} for n in names]
-        assert c.put("/api/owner/menus", json={"items": items}, headers=one["auth"]).status_code == 200
-        lunch = menus_of(c, one["id"], day)["lunch"]
-        assert len(lunch) == 9 and [i["name"] for i in lunch if not i["fixed"]] == ["정식"]
-    # 오늘 메뉴를 전부 빼면 고정 메뉴만 남는다
-    assert c.put("/api/owner/menus", json={"items": [], "dates": [day]}, headers=one["auth"]).json() == {"dates": [day]}
-    assert len(menus_of(c, one["id"], day)["lunch"]) == 8
-
-
 def test_save_menus_rules(ctx, one_without_simple):
     c, cafs = ctx
     item = {"date": "2026-03-02", "meal_type": "lunch", "name": "x"}
