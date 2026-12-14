@@ -97,3 +97,7 @@ ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS corner text;  -- 교수회관 "�
 ALTER TABLE food_photos DROP CONSTRAINT IF EXISTS food_photos_cafeteria_id_date_meal_type_key;
 ALTER TABLE food_photos ADD COLUMN IF NOT EXISTS is_main boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS food_photos_cafeteria_date ON food_photos (cafeteria_id, date);
+
+-- 1호관은 정식만 보여주기로 해서, 예전에 넣은 1호관 상시 메뉴(date = NULL)를 지운다. 그 메뉴의 품절 기록도 같이 지워진다 (ON DELETE CASCADE).
+-- 서버가 켜질 때마다 실행되지만 한 번 지운 뒤에는 지울 것이 없다
+DELETE FROM menu_items WHERE date IS NULL AND cafeteria_id IN (SELECT id FROM cafeterias WHERE name = '1호관');
