@@ -6,7 +6,7 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///
 import pytest
 from fastapi.testclient import TestClient
 
-from app import gemini, main, sheets
+from app import ai as ai_module, main, sheets
 from app.db import connect, init_schema, today
 from app.main import app
 from app.seed import seed
@@ -421,11 +421,11 @@ def status_of(feedback_id):
 def test_feedback_filter(ctx, ai):
     c, _ = ctx
     body = {"kind": "service", "content": "...", "source": "web"}
-    ai.answer = gemini._Verdict(abusive=True)
+    ai.answer = ai_module._Verdict(abusive=True)
     r = c.post("/api/feedbacks", json=body)
     assert r.status_code == 201 and r.json()["status"] == "pending"  # 차단돼도 똑같이 답한다
     assert status_of(r.json()["id"]) == "blocked"
-    ai.answer = gemini._Verdict(abusive=False)
+    ai.answer = ai_module._Verdict(abusive=False)
     assert status_of(c.post("/api/feedbacks", json=body).json()["id"]) == "pending"
     ai.answer = None  # 제미나이 무응답이어도 저장은 된다
     r = c.post("/api/feedbacks", json=body)
@@ -437,9 +437,9 @@ def test_feedback_filter(ctx, ai):
 def test_sheet_sync(ctx, ai, sheet):
     c, cafs = ctx
     six = cafs["6호관"]
-    ai.answer = gemini._Verdict(abusive=False)
+    ai.answer = ai_module._Verdict(abusive=False)
     fid = c.post("/api/feedbacks", json={"kind": "cafeteria", "cafeteria_id": six["id"], "meal_type": "lunch", "content": "=1+1 맛있어요", "source": "web"}).json()["id"]
-    ai.answer = gemini._Verdict(abusive=True)
+    ai.answer = ai_module._Verdict(abusive=True)
     bad = c.post("/api/feedbacks", json={"kind": "service", "content": "욕", "source": "mcp"}).json()["id"]
     assert [r[:1] + r[2:] for r in sheet.rows] == [
         [fid, "식당", "6호관", "중식", "=1+1 맛있어요", "web", "대기"],
@@ -473,7 +473,7 @@ def test_sheet_sync(ctx, ai, sheet):
 def test_menu_parse(ctx, ai, one_without_simple):
     c, cafs = ctx
     one = cafs["1호관"]["auth"]
-    ai.answer = gemini._Draft(meals=[
+    ai.answer = ai_module._Draft(meals=[
         {"date": "2026-12-14", "meal_type": "lunch", "names": [" 제육볶음 ", " "]},  # 빈 이름은 빠진다
         {"date": "2026-12-14", "meal_type": "simple", "names": ["김밥"], "note": "50개 한정"},  # 1호관은 간편식이 없어서 빠진다
         {"date": "2026-12-20", "meal_type": "breakfast", "names": [], "note": "미운영"},
@@ -486,11 +486,11 @@ def test_menu_parse(ctx, ai, one_without_simple):
 
     r = c.post("/api/owner/menus/parse", files={"image": ("m.jpg", JPG)}, headers=one)
     assert r.status_code == 200
-    assert [p.inline_data.mime_type for p in ai.calls[-1][0]] == ["image/jpeg"]
+    assert [t for _, t in ai.calls[-1][0]] == ["image/jpeg"]
     # 1호관처럼 끼니마다 한 장씩인 사진을 한 번에 읽는다
     r = c.post("/api/owner/menus/parse", files=[("image", ("a.jpg", JPG)), ("image", ("b.png", PNG))], headers=one)
     assert r.status_code == 200
-    assert [p.inline_data.mime_type for p in ai.calls[-1][0]] == ["image/jpeg", "image/png"]
+    assert [t for _, t in ai.calls[-1][0]] == ["image/jpeg", "image/png"]
 
 
 def test_menu_parse_rules(ctx, ai):

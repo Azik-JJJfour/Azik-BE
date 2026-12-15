@@ -11,7 +11,7 @@ from functools import cache
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
 
-from app.gemini import MEAL_NAMES
+from app.ai import MEAL_NAMES
 
 log = logging.getLogger(__name__)
 

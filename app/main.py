@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from app import gemini, photos as photo_files, sheets
+from app import ai, photos as photo_files, sheets
 from app.db import DB, MEAL_HOURS_SQL, init_schema, today
 from app.owner import router as owner_router
 
@@ -158,7 +158,7 @@ def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
     if sent >= FEEDBACK_TOTAL_PER_DAY:
         raise HTTPException(429, "오늘은 의견을 더 받을 수 없어요. 내일 다시 보내 주세요.")
     # 욕설·인신공격이면 blocked로 기록만 남긴다. 제미나이가 응답하지 않으면 pending (사람이 시트에서 한 번 더 본다)
-    status = "blocked" if gemini.is_abusive(body.content) else "pending"
+    status = "blocked" if ai.is_abusive(body.content) else "pending"
     row = db.execute(
         """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status)
            VALUES (%(kind)s, %(cafeteria_id)s, %(meal_type)s, %(content)s, %(source)s, %(status)s) RETURNING id""",
@@ -196,4 +196,4 @@ def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
     cafeterias = list_cafeterias(db=db)
     context = json.dumps({"cafeterias": cafeterias, "today": menus["days"][0]}, ensure_ascii=False, default=str)
     # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수도 되돌려진다
-    return {"reply": gemini.chat(body.message, context), "remaining": CHAT_PER_DAY - used["count"]}
+    return {"reply": ai.chat(body.message, context), "remaining": CHAT_PER_DAY - used["count"]}
