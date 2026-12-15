@@ -11,7 +11,7 @@
 |---|---|
 | `db.env` | `POSTGRES_USER=azik`, `POSTGRES_DB=azik`, `POSTGRES_PASSWORD` |
 | `site.env` | `SITE_HOST=16-178-142-166.sslip.io` (비밀은 아니지만 서버마다 다름) |
-| `be.env` | `SECRET_KEY`, `GEMINI_API_KEY`, `S3_BUCKET`, `AWS_REGION`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_FILE=/secrets/google-service-account.json` |
+| `be.env` | `SECRET_KEY`, `GEMINI_API_KEY`, `S3_BUCKET`, `AWS_REGION`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_FILE=/secrets/google-service-account.json`, `PHOTO_BASE_URL`(사진 CDN 주소, 예: `https://d13t6tilwmbjew.cloudfront.net`. 없으면 S3 주소로 내보낸다) |
 | `discord.url` | 배포 알림을 보낼 디스코드 웹훅 주소 (`chmod 600`) |
 | `secrets/google-service-account.json` | 구글 시트 키 (`chown 10001`, `chmod 400`) |
 
@@ -34,7 +34,7 @@ echo '0 19 * * * root /opt/azik/Azik-BE/deploy/backup.sh' > /etc/cron.d/azik-bac
 
 ## 이미 올라간 큰 사진 줄이기 (한 번만)
 
-새로 올리는 배식 사진은 올릴 때 긴 변 1600px로 줄어든다 (`app/photos.py`). 그 전에 올라간 폰 원본(3~4MB)은 아래로 한 번 줄인다.
+새로 올리는 배식 사진은 올릴 때 긴 변 1600px로 줄어든다 (`app/photos.py`). 그 전에 올라간 폰 원본(3~4MB)은 아래로 한 번 줄인다. (2026-12-15에 한 번 줄였다)
 
 ```sh
 sudo docker exec azik-be-1 python -m app.shrink_photos           # 무엇이 바뀔지만 보여준다

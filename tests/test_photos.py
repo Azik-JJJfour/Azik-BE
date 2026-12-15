@@ -47,3 +47,13 @@ def test_small_photo_and_unreadable_data_are_left_alone():
     assert photos.shrink(data, "jpg", "image/jpeg") == (data, "jpg", "image/jpeg")
     junk = b"\x89PNG\r\n\x1a\n" + b"0" * 100
     assert photos.shrink(junk, "png", "image/png") == (junk, "png", "image/png")
+
+
+def test_public_url_uses_cdn_only_for_our_bucket(monkeypatch):
+    monkeypatch.setattr(photos, "_S3_BASE", "https://bucket.s3.ap-southeast-2.amazonaws.com/")
+    s3 = "https://bucket.s3.ap-southeast-2.amazonaws.com/photos/3/2026-12-15-lunch-ab12cd34.jpg"
+    monkeypatch.setattr(photos, "PHOTO_BASE_URL", "")
+    assert photos.public_url(s3) == s3
+    monkeypatch.setattr(photos, "PHOTO_BASE_URL", "https://d123.cloudfront.net")
+    assert photos.public_url(s3) == "https://d123.cloudfront.net/photos/3/2026-12-15-lunch-ab12cd34.jpg"
+    assert photos.public_url("https://example.com/a.jpg") == "https://example.com/a.jpg"

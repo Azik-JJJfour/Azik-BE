@@ -281,7 +281,7 @@ def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=
         "INSERT INTO food_photos (cafeteria_id, date, meal_type, image_url) VALUES (%s, %s, %s, %s) RETURNING id",
         (cafeteria["id"], day, meal_type, url),
     ).fetchone()["id"]
-    return {"id": photo_id, "meal_type": meal_type, "photo_url": url}
+    return {"id": photo_id, "meal_type": meal_type, "photo_url": photos.public_url(url)}
 
 
 @router.put("/photos/{photo_id}/main", status_code=204)
