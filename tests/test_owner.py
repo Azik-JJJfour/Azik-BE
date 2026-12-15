@@ -185,7 +185,7 @@ def test_notice_post_show_and_take_down(ctx, ai):
     assert (meals["dinner"]["items"], meals["dinner"]["notices"]) == ([], [shown(late)])
     assert all(m["notices"] == [] for m in meals_today(c, prof["id"]).values())  # 다른 식당에는 안 보인다
 
-    ai.answer = "네"
+    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
     assert c.post("/api/chat", json={"message": "공지 있어?"},
                   headers={"X-Client-Id": "00000000-0000-4000-8000-00000000000a"}).status_code == 200
     assert "오늘 저녁은 쉬어요" in ai.calls[-1][1]  # 챗봇도 공지를 안다
@@ -515,10 +515,13 @@ def test_chat_limit_and_context(ctx, ai):
     assert c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers={"X-Client-Id": "abc"}).status_code == 422
 
     assert c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers=me).status_code == 503
-    ai.answer = "있어요"
+    ai.answer = ai_module._ChatAnswer(evidence=["떡갈비"], reply="**있어요**")
     r = c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers=me)
-    assert r.json() == {"reply": "있어요", "remaining": 1}  # 503 때는 횟수가 줄지 않았다
+    assert r.json() == {"reply": "있어요", "remaining": 1}  # 503 때는 횟수가 줄지 않았다. 마크다운은 지운다
     assert "떡갈비" in ai.calls[-1][1]  # 오늘 메뉴를 함께 넘긴다
+    week = today() + timedelta(days=main.CHAT_DAYS - 1)
+    assert str(week) in ai.calls[-1][1] and str(week + timedelta(days=1)) not in ai.calls[-1][1]  # 오늘부터 한 주 치만
+    assert "photo_url" not in ai.calls[-1][1]
     assert c.post("/api/chat", json={"message": "또"}, headers=me).json()["remaining"] == 0
     r = c.post("/api/chat", json={"message": "또"}, headers=me)
     assert r.status_code == 429
@@ -529,7 +532,7 @@ def test_chat_limit_and_context(ctx, ai):
 
 def test_chat_daily_total_blocks_new_ids(ctx, ai, monkeypatch):
     c, _ = ctx
-    ai.answer = "네"
+    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
     ask = lambda cid: c.post("/api/chat", json={"message": "x"}, headers={"X-Client-Id": cid})
     assert ask("00000000-0000-4000-8000-000000000001").status_code == 200
     monkeypatch.setattr(main, "CHAT_TOTAL_PER_DAY", 1)

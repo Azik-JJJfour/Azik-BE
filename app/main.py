@@ -173,6 +173,20 @@ def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
 CHAT_PER_DAY = 2
 
 
+# "내일", "금요일 저녁" 같은 질문에도 답하게 오늘부터 한 주 치 메뉴를 넘긴다 (하이쿠 기준 질문 하나에 2원쯤)
+CHAT_DAYS = 7
+CHAT_SKIP = {"id", "photo_url", "photo_uploaded_at", "photos"}  # 챗봇 답에 쓰지 않아 토큰만 드는 값
+
+
+def _for_chat(v):
+    """챗봇에 넘길 정보에서 CHAT_SKIP 값을 뺀다."""
+    if isinstance(v, dict):
+        return {k: _for_chat(x) for k, x in v.items() if k not in CHAT_SKIP}
+    if isinstance(v, list):
+        return [_for_chat(x) for x in v]
+    return v
+
+
 class Chat(BaseModel):
     message: str = Field(min_length=1, max_length=500)
 
@@ -192,8 +206,10 @@ def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
     ).fetchone()
     if not used:
         return JSONResponse({"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}, status_code=429)
-    menus = get_menus(day=None, start=None, end=None, cafeteria_id=None, meal_type=None, db=db)
-    cafeterias = list_cafeterias(db=db)
-    context = json.dumps({"cafeterias": cafeterias, "today": menus["days"][0]}, ensure_ascii=False, default=str)
+    start = today()
+    menus = get_menus(day=None, start=start, end=start + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None, db=db)
+    days = [{**d, "weekday": "월화수목금토일"[date.fromisoformat(str(d["date"])).weekday()]} for d in menus["days"]]
+    context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(db=db), "days": days}),
+                         ensure_ascii=False, default=str)
     # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수도 되돌려진다
     return {"reply": ai.chat(body.message, context), "remaining": CHAT_PER_DAY - used["count"]}
