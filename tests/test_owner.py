@@ -1,5 +1,9 @@
+import io
+import json
 import os
 from datetime import timedelta
+from types import SimpleNamespace
+from urllib.parse import parse_qs
 
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///azik_test")
 
@@ -539,3 +543,84 @@ def test_chat_daily_total_blocks_new_ids(ctx, ai, monkeypatch):
     ai.calls.clear()
     assert ask("00000000-0000-4000-8000-000000000002").status_code == 429  # 번호를 바꿔도 막힌다
     assert ai.calls == []
+
+
+# ---------- 챗봇 봇 확인 ----------
+
+@pytest.fixture
+def turnstile(monkeypatch):
+    """봇 확인을 켠다 (문턱은 10분에 3개). 진짜 Cloudflare 대신 turnstile.ok를 답하고, 받은 값은 turnstile.seen에 모은다."""
+    t = SimpleNamespace(ok=True, down=False, seen=[])
+
+    def fake_urlopen(url, data, timeout):
+        t.seen.append((url, parse_qs(data.decode())))
+        if t.down:
+            raise OSError("Cloudflare 연결 실패")
+        return io.BytesIO(json.dumps({"success": t.ok}).encode())
+
+    monkeypatch.setattr(main, "urlopen", fake_urlopen)
+    monkeypatch.setattr(main, "TURNSTILE_SITE_KEY", "site-key")
+    monkeypatch.setattr(main, "TURNSTILE_SECRET_KEY", "secret-key")
+    monkeypatch.setattr(main, "CHAT_RUSH_PER_10MIN", 3)
+    return t
+
+
+def asked(n, at):
+    """챗봇 기록을 비우고, at(SQL 시각)에 온 질문 n개를 적어 둔다."""
+    with connect() as conn:
+        conn.execute("DELETE FROM chat_usage")
+        conn.execute("DELETE FROM chat_log")
+        conn.execute(f"INSERT INTO chat_log (at) SELECT {at} FROM generate_series(1, %s)", (n,))
+
+
+def ask(c, n, token=None):
+    """n번 브라우저가 질문한다."""
+    return c.post("/api/chat", json={"message": "x"} | ({"turnstile_token": token} if token else {}),
+                  headers={"X-Client-Id": f"00000000-0000-4000-8000-{n:012d}"})
+
+
+def test_chat_rush_asks_for_bot_check(ctx, ai, turnstile):
+    c, _ = ctx
+    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    asked(2, "now() - interval '11 minutes'")
+    # 오늘 넷이 물었어도 10분 안에 셋이 몰린 적은 없다
+    assert [ask(c, n).status_code for n in (1, 2)] == [200, 200]
+    assert ask(c, 3).status_code == 200  # 10분 안의 세 번째. 여기부터 봇 확인이 켜진다
+    ai.calls.clear()
+    r = ask(c, 4)
+    assert (r.status_code, r.json()["turnstile_site_key"]) == (403, "site-key")
+    assert ai.calls == [] and turnstile.seen == []  # 통과증이 없으면 AI도 Cloudflare도 부르지 않는다
+
+    r = ask(c, 4, token="pass-1")
+    assert (r.status_code, r.json()["remaining"]) == (200, 1)  # 403 때는 횟수가 줄지 않았다
+    assert turnstile.seen == [("https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                               {"secret": ["secret-key"], "response": ["pass-1"]})]
+    turnstile.ok = False
+    assert ask(c, 5, token="fake").status_code == 403  # 가짜 통과증
+
+
+def test_chat_bot_check_stays_on_until_midnight(ctx, ai, turnstile):
+    c, _ = ctx
+    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    asked(3, "current_date - interval '1 minute'")  # 어제 몰린 것은 오늘과 상관없다
+    assert ask(c, 1).status_code == 200
+    asked(3, "current_date")  # 오늘 0시에 몰렸으면 지금 한산해도 확인한다 (봇이 쉬었다 다시 오지 못하게)
+    assert ask(c, 1).status_code == 403
+
+
+def test_chat_bot_check_needs_cloudflare(ctx, ai, turnstile):
+    c, _ = ctx
+    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    asked(3, "now()")
+    turnstile.down = True
+    assert ask(c, 1, token="pass-1").status_code == 503  # 확인할 수 없으면 들여보내지 않는다
+    turnstile.down = False
+    assert ask(c, 1, token="pass-2").json()["remaining"] == 1  # 503 때는 횟수가 줄지 않았다
+
+
+def test_chat_rush_without_keys_is_not_checked(ctx, ai, turnstile, monkeypatch):
+    c, _ = ctx
+    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    monkeypatch.setattr(main, "TURNSTILE_SECRET_KEY", None)  # 열쇠를 아직 안 넣은 서버
+    asked(3, "now()")
+    assert ask(c, 1).status_code == 200

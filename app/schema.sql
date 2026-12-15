@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS chat_usage (
     PRIMARY KEY (client_id, date)
 );
 
+-- 챗봇이 답한 질문마다 한 줄. 질문이 비정상적으로 빨리 몰리는지 보고 봇 확인을 켠다
+CREATE TABLE IF NOT EXISTS chat_log (
+    at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chat_log_at ON chat_log (at);
+
 -- 끼니별 운영 시간·가격 (#11). 요일마다 시간이 다르면 줄을 나눈다 (6호관 점심: 평일 ~13:30, 주말 ~13:00)
 CREATE TABLE IF NOT EXISTS meal_hours (
     cafeteria_id int NOT NULL REFERENCES cafeterias,
