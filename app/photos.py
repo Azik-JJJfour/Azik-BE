@@ -4,11 +4,25 @@
 보통 200~400KB가 된다. 화면에서는 가장 커도 폭 1120px 정도로 보이므로 1600px이면 레티나에서도 충분하다.
 """
 import io
+import os
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_SIDE = 1600
 QUALITY = 82
+# 사진을 내보낼 CDN 주소 (CloudFront, 예: https://d123.cloudfront.net). 없으면 S3 주소를 그대로 쓴다.
+# DB에는 S3 주소를 저장해 두고, 학생·식당에게 돌려줄 때만 앞부분을 CDN 주소로 바꾼다 (예전 사진도 같이 바뀐다)
+PHOTO_BASE_URL = os.environ.get("PHOTO_BASE_URL", "").rstrip("/")
+_S3_BASE = f"https://{os.environ.get('S3_BUCKET')}.s3.{os.environ.get('AWS_REGION', 'ap-northeast-2')}.amazonaws.com/"
+
+
+def public_url(url: str) -> str:
+    """S3 사진 주소를 CDN 주소로 바꾼다. CDN이 없거나 다른 곳의 주소면 그대로 둔다."""
+    if PHOTO_BASE_URL and url.startswith(_S3_BASE):
+        return f"{PHOTO_BASE_URL}/{url[len(_S3_BASE):]}"
+    return url
+
+
 # 이보다 작고 이미 충분히 작은 사진은 다시 압축하지 않는다 (화질만 떨어진다)
 SMALL_BYTES = 400 * 1024
 

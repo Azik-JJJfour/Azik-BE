@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from app import gemini, sheets
+from app import gemini, photos as photo_files, sheets
 from app.db import DB, MEAL_HOURS_SQL, init_schema, today
 from app.owner import router as owner_router
 
@@ -89,7 +89,7 @@ def get_menus(
            WHERE date BETWEEN %(start)s AND %(end)s OR date IS NULL ORDER BY is_main DESC, created_at, id""", p
     ):
         photos.setdefault((r["cafeteria_id"], r["date"], r["meal_type"]), []).append(
-            {"id": r["id"], "url": r["image_url"], "at": r["created_at"]})
+            {"id": r["id"], "url": photo_files.public_url(r["image_url"]), "at": r["created_at"]})
     notes = {
         (r["cafeteria_id"], r["date"], r["meal_type"]): r["note"]
         for r in db.execute("SELECT * FROM meal_notes WHERE date BETWEEN %(start)s AND %(end)s", p)
