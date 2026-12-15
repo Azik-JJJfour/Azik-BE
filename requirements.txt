@@ -6,3 +6,4 @@ boto3==1.44.22
 python-multipart==0.0.34
 google-genai==3.9.0
 pillow==13.0.0
+anthropic==2.21.0

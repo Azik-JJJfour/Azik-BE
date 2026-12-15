@@ -20,8 +20,13 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`(`azik-food-photos-jnu`, 서울 지역, `photos/` 폴더만 공개 읽기), `AWS_REGION`(기본 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
 접속 키 파일(`*accessKeys.csv`)은 깃에 올라가지 않게 막아 두었다. 절대 커밋하지 말 것.
 
-제미나이(챗봇·메뉴판 읽기·의견 필터)를 쓰려면 `GEMINI_API_KEY`가 필요하다 (Google AI Studio에서 발급). 모델은 `GEMINI_MODEL`로 바꿀 수 있다. 쉼표로 여러 개를 적으면 앞 모델이 붐비거나 한도가 찼을 때 다음 모델로 넘어간다 (기본 `gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite`).
-열쇠가 없거나 제미나이가 응답하지 않으면 챗봇·메뉴판 읽기는 `503`, 의견은 필터 없이 `pending`으로 저장된다.
+챗봇·메뉴판 읽기·의견 필터는 클로드나 제미나이 중 하나를 쓴다 (묻는 내용은 `app/ai.py`, 호출은 `app/claude.py`·`app/gemini.py`).
+`AI_PROVIDER`에 `claude` 또는 `gemini`를 적어 고른다. 안 적으면 `CLAUDE_API_KEY`가 있을 때 클로드, 없으면 제미나이를 쓴다.
+
+- 클로드: `CLAUDE_API_KEY`가 필요하다 (Claude Console에서 발급). 비용을 줄이려고 메뉴판 읽기는 `CLAUDE_MODEL`(기본 `claude-opus-5-5`, 충분히 생각), 챗봇·의견 필터는 `CLAUDE_LIGHT_MODEL`(기본 `claude-haiku-5-5`, 짧게 생각)로 묻는다. 큰 모델이 거절하면 서버가 다른 클로드 모델로 다시 묻는다.
+- 제미나이: `GEMINI_API_KEY`가 필요하다 (Google AI Studio에서 발급). 모델은 `GEMINI_MODEL`로 바꿀 수 있다. 쉼표로 여러 개를 적으면 앞 모델이 붐비거나 한도가 찼을 때 다음 모델로 넘어간다 (기본 `gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite`).
+
+열쇠가 없거나 AI가 응답하지 않으면 챗봇·메뉴판 읽기는 `503`, 의견은 필터 없이 `pending`으로 저장된다.
 
 구글 시트(관리자가 의견을 보고 보류·반영을 고르는 곳)를 쓰려면:
 
@@ -36,6 +41,8 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 이 열쇠들은 프로젝트 폴더의 `.env` 파일에 한 줄에 하나씩 적어 두면 편하다 (`.env`는 깃에 올라가지 않는다).
 
 ```
+AI_PROVIDER=claude
+CLAUDE_API_KEY=...
 GEMINI_API_KEY=...
 SECRET_KEY=...
 GOOGLE_SHEET_ID=...

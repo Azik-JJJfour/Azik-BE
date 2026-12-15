@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
-from app import gemini, photos, sheets
+from app import ai, photos, sheets
 from app.db import DB, MEAL_HOURS_SQL, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
@@ -241,7 +241,7 @@ def parse_menus(image: list[UploadFile] | None = File(None), text: str | None = 
         source = [(data, content_type) for data, _, content_type in map(read_image, image)]
     else:
         source = text
-    items, notes = gemini.parse_menu(source, cafeteria["meal_types"], today())
+    items, notes = ai.parse_menu(source, cafeteria["meal_types"], today())
     return {"items": items, "notes": notes}
 
 
