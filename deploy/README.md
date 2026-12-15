@@ -11,7 +11,7 @@
 |---|---|
 | `db.env` | `POSTGRES_USER=azik`, `POSTGRES_DB=azik`, `POSTGRES_PASSWORD` |
 | `site.env` | `SITE_HOST=16-178-142-166.sslip.io` (비밀은 아니지만 서버마다 다름) |
-| `be.env` | `SECRET_KEY`, `GEMINI_API_KEY`, `S3_BUCKET`, `AWS_REGION`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_FILE=/secrets/google-service-account.json`, `PHOTO_BASE_URL`(사진 CDN 주소, 예: `https://d13t6tilwmbjew.cloudfront.net`. 없으면 S3 주소로 내보낸다) |
+| `be.env` | `SECRET_KEY`, `CLAUDE_API_KEY`(또는 `GEMINI_API_KEY`), `AI_PROVIDER`(`claude`/`gemini`, 없으면 클로드 열쇠가 있을 때 클로드), `S3_BUCKET`, `AWS_REGION`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_FILE=/secrets/google-service-account.json`, `PHOTO_BASE_URL`(사진 CDN 주소, 예: `https://d13t6tilwmbjew.cloudfront.net`. 없으면 S3 주소로 내보낸다) |
 | `discord.url` | 배포 알림을 보낼 디스코드 웹훅 주소 (`chmod 600`) |
 | `secrets/google-service-account.json` | 구글 시트 키 (`chown 10001`, `chmod 400`) |
 
