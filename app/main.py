@@ -3,6 +3,8 @@ import os
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Literal
+from urllib.parse import urlencode
+from urllib.request import urlopen
 from uuid import UUID
 
 import psycopg
@@ -171,6 +173,10 @@ def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
 
 
 CHAT_PER_DAY = 2
+# 질문이 이만큼 빨리 몰린 날에는 봇 확인(Cloudflare Turnstile)을 통과해야 답한다. 열쇠 둘이 없으면 확인 없이 돈다
+CHAT_RUSH_PER_10MIN = int(os.environ.get("CHAT_RUSH_PER_10MIN", "50"))
+TURNSTILE_SITE_KEY = os.environ.get("TURNSTILE_SITE_KEY")  # 화면에 넘기는 공개 열쇠
+TURNSTILE_SECRET_KEY = os.environ.get("TURNSTILE_SECRET_KEY")
 
 
 # "내일", "금요일 저녁" 같은 질문에도 답하게 오늘부터 한 주 치 메뉴를 넘긴다 (하이쿠 기준 질문 하나에 2원쯤)
@@ -187,16 +193,43 @@ def _for_chat(v):
     return v
 
 
+def _is_human(token: str | None) -> bool:
+    """화면의 봇 확인이 내준 통과증이 진짜인지 Cloudflare에 묻는다. 통과증은 한 번만 쓸 수 있다."""
+    if not token:
+        return False
+    form = urlencode({"secret": TURNSTILE_SECRET_KEY, "response": token}).encode()
+    try:
+        with urlopen("https://challenges.cloudflare.com/turnstile/v0/siteverify", form, timeout=5) as r:
+            return json.load(r)["success"] is True
+    except (OSError, ValueError, KeyError):
+        # 봇이 몰린 날이라, 확인할 수 없다고 그냥 들여보내지 않는다
+        raise HTTPException(503, "지금은 사람인지 확인할 수 없어요. 잠시 뒤 다시 물어봐 주세요.")
+
+
 class Chat(BaseModel):
     message: str = Field(min_length=1, max_length=500)
+    turnstile_token: str | None = Field(None, max_length=2048)  # 봇 확인을 통과한 화면이 받아 오는 통과증
 
 
 @app.post("/api/chat")
 def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
-    # ponytail: 브라우저 번호는 바꿔 보낼 수 있어서 전체 한도도 같이 본다. 남용되면 봇 확인(Turnstile)을 더한다
+    # 브라우저 번호는 바꿔 보낼 수 있어서 전체 한도도 같이 본다
     total = db.execute("SELECT coalesce(sum(count), 0) AS n FROM chat_usage WHERE date = %s", (today(),)).fetchone()["n"]
     if total >= CHAT_TOTAL_PER_DAY:
         return JSONResponse({"detail": "오늘 준비된 질문이 모두 끝났어요.", "guide_url": "/claude-guide"}, status_code=429)
+    # 오늘 10분 안에 CHAT_RUSH_PER_10MIN개가 몰린 적이 있으면 자정까지 봇 확인을 거친다 (끄면 봇이 쉬었다가 다시 온다)
+    # ponytail: 문턱 바로 아래로 천천히 보내는 봇은 못 잡는다. 그런 일이 생기면 문턱을 낮추거나 봇 확인을 항상 켠다
+    if TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY:
+        rushed = db.execute(
+            """SELECT 1 FROM (
+                   SELECT count(*) OVER (ORDER BY at RANGE BETWEEN interval '10 minutes' PRECEDING AND CURRENT ROW) AS n
+                   FROM chat_log WHERE at >= %s
+               ) w WHERE n >= %s LIMIT 1""",
+            (today(), CHAT_RUSH_PER_10MIN),
+        ).fetchone()
+        if rushed and not _is_human(body.turnstile_token):
+            return JSONResponse({"detail": "사람인지 확인이 필요해요. 다시 물어봐 주세요.", "turnstile_site_key": TURNSTILE_SITE_KEY},
+                                status_code=403)
     # 횟수를 먼저 1 올린다. 이미 다 썼으면 줄이 돌아오지 않는다 (동시에 와도 DB가 줄 세움)
     used = db.execute(
         """INSERT INTO chat_usage (client_id, date, count) VALUES (%s, %s, 1)
@@ -206,10 +239,11 @@ def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
     ).fetchone()
     if not used:
         return JSONResponse({"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}, status_code=429)
+    db.execute("INSERT INTO chat_log DEFAULT VALUES")
     start = today()
     menus = get_menus(day=None, start=start, end=start + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None, db=db)
     days = [{**d, "weekday": "월화수목금토일"[date.fromisoformat(str(d["date"])).weekday()]} for d in menus["days"]]
     context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(db=db), "days": days}),
                          ensure_ascii=False, default=str)
-    # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수도 되돌려진다
+    # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수와 기록도 되돌려진다
     return {"reply": ai.chat(body.message, context), "remaining": CHAT_PER_DAY - used["count"]}
