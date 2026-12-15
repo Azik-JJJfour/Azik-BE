@@ -40,5 +40,12 @@ def sheet(monkeypatch):
         sheet.rows += json["values"]
         return r
 
-    monkeypatch.setattr(sheets, "_session", lambda: (SimpleNamespace(get=get, post=post), "fake"))
+    def put(url, params, json, timeout):
+        # "fake/H3" → 3행(시트 줄 목록의 두 번째)의 H칸
+        r = reply()
+        row = sheet.rows[int(url.rsplit("/H", 1)[1]) - 2]
+        row[7:] = json["values"][0]
+        return r
+
+    monkeypatch.setattr(sheets, "_session", lambda: (SimpleNamespace(get=get, post=post, put=put), "fake"))
     return sheet

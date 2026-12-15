@@ -624,3 +624,31 @@ def test_chat_rush_without_keys_is_not_checked(ctx, ai, turnstile, monkeypatch):
     monkeypatch.setattr(main, "TURNSTILE_SECRET_KEY", None)  # 열쇠를 아직 안 넣은 서버
     asked(3, "now()")
     assert ask(c, 1).status_code == 200
+
+
+def test_discord_buttons(ctx, sheet, monkeypatch):
+    """디스코드 버튼으로 의견 상태를 바꾸면 DB와 시트가 같이 바뀌고, 서명이 틀린 요청은 거절한다."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    c, _ = ctx
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("DISCORD_PUBLIC_KEY", key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex())
+
+    def send(payload, sign=True):
+        body, ts = json.dumps(payload).encode(), "1700000000"
+        sig = key.sign(ts.encode() + body).hex() if sign else "00" * 64
+        return c.post("/api/discord/interactions", content=body,
+                      headers={"X-Signature-Ed25519": sig, "X-Signature-Timestamp": ts, "Content-Type": "application/json"})
+
+    assert send({"type": 1}).json() == {"type": 1}  # 디스코드가 주소를 확인하는 PING
+    assert send({"type": 1}, sign=False).status_code == 401
+
+    fid = c.post("/api/feedbacks", json={"kind": "service", "content": "다크모드 주세요", "source": "web"}).json()["id"]
+    click = {"type": 3, "data": {"custom_id": f"fb:{fid}:accepted"}, "member": {"user": {"username": "iseul", "global_name": "이슬"}}}
+    assert send(click, sign=False).status_code == 401 and status_of(fid) == "pending"  # 남이 꾸민 요청은 상태를 못 바꾼다
+    r = send(click).json()
+    assert r["type"] == 7 and "상태: ✅ 반영 · 이슬" in r["data"]["content"]
+    assert status_of(fid) == "accepted"
+    assert [row[7] for row in sheet.rows if str(row[0]) == str(fid)] == ["반영"]  # 시트도 같이 바뀐다 (안 바꾸면 동기화 때 되돌아감)
+    assert send({"type": 3, "data": {"custom_id": f"fb:{fid}:hacked"}}).json()["type"] == 4  # 모르는 버튼
