@@ -42,7 +42,12 @@ Cloudflare 대시보드 → Turnstile에서 위젯을 만들고(호스트 이름
 
 둘 중 하나라도 없으면 시트 없이 돈다 (의견 저장은 그대로 된다).
 
-새 의견을 디스코드로 바로 받으려면 채널 설정 → 연동 → 웹후크에서 주소를 만들어 `DISCORD_FEEDBACK_URL`에 적는다. 의견이 들어올 때마다 종류·식당·끼니·내용과 시트 링크가 올라온다 (욕설로 막힌 의견은 '차단됨'을 붙여서). 없으면 보내지 않는다.
+새 의견을 디스코드로 바로 받으려면 (의견이 들어올 때마다 종류·식당·끼니·내용과 시트 링크가 올라온다. 욕설로 막힌 의견은 '차단됨'을 붙여서):
+
+- 알림만: 채널 설정 → 연동 → 웹후크에서 주소를 만들어 `DISCORD_FEEDBACK_URL`에 적는다
+- 버튼(반영·보류·차단)으로 바로 처리: Discord Developer Portal에서 앱을 만들고 봇을 서버에 초대한 뒤 `DISCORD_BOT_TOKEN`(봇 토큰, 비밀), `DISCORD_PUBLIC_KEY`(공개 키), `DISCORD_CHANNEL_ID`(알림 채널 ID)를 적는다. 포털의 Interactions Endpoint URL에는 `https://<서버 주소>/api/discord/interactions`를 넣는다. 버튼을 누르면 DB와 시트의 상태가 같이 바뀐다. 운영진만 보는 비공개 채널을 쓴다 (채널을 볼 수 있으면 누구나 버튼을 누를 수 있다)
+
+봇 설정이 있으면 봇으로, 없으면 웹후크로 보낸다. 둘 다 없으면 보내지 않는다.
 
 이 열쇠들은 프로젝트 폴더의 `.env` 파일에 한 줄에 하나씩 적어 두면 편하다 (`.env`는 깃에 올라가지 않는다).
 
@@ -56,6 +61,9 @@ TURNSTILE_SECRET_KEY=...
 GOOGLE_SHEET_ID=...
 GOOGLE_SERVICE_ACCOUNT_FILE=google-service-account.json
 DISCORD_FEEDBACK_URL=...
+DISCORD_BOT_TOKEN=...
+DISCORD_PUBLIC_KEY=...
+DISCORD_CHANNEL_ID=...
 ```
 
 ## 실행

@@ -30,6 +30,7 @@ app = FastAPI(title="J4 API", lifespan=lifespan)
 # 로그인 토큰은 쿠키가 아니라 Authorization 헤더로 오므로 모든 주소를 열어도 된다
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(owner_router)
+app.include_router(discord.router)
 
 
 @app.exception_handler(psycopg.DataError)

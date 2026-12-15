@@ -1,9 +1,14 @@
-from types import SimpleNamespace
+import os
 
-import pytest
-from fastapi import HTTPException
+# app.db 는 처음 불릴 때 DATABASE_URL 을 읽는다. 어떤 테스트 파일이 먼저 app 을 불러도 테스트 DB를 쓰도록 가장 먼저 맞춘다
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///azik_test")
 
-from app import ai as ai_module, sheets
+from types import SimpleNamespace  # noqa: E402
+
+import pytest  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+
+from app import ai as ai_module, sheets  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -40,5 +45,12 @@ def sheet(monkeypatch):
         sheet.rows += json["values"]
         return r
 
-    monkeypatch.setattr(sheets, "_session", lambda: (SimpleNamespace(get=get, post=post), "fake"))
+    def put(url, params, json, timeout):
+        # "fake/H3" → 3행(시트 줄 목록의 두 번째)의 H칸
+        r = reply()
+        row = sheet.rows[int(url.rsplit("/H", 1)[1]) - 2]
+        row[7:] = json["values"][0]
+        return r
+
+    monkeypatch.setattr(sheets, "_session", lambda: (SimpleNamespace(get=get, post=post, put=put), "fake"))
     return sheet
