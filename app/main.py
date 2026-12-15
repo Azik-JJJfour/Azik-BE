@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from app import ai, photos as photo_files, sheets
+from app import ai, discord, photos as photo_files, sheets
 from app.db import DB, MEAL_HOURS_SQL, init_schema, today
 from app.owner import router as owner_router
 
@@ -165,7 +165,10 @@ def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
         body.model_dump() | {"status": status},
     ).fetchone()
     # 시트에는 답을 보낸 뒤에 쓴다 (학생이 시트 연결을 기다리지 않게)
-    tasks.add_task(sheets.append, [db.execute(f"{sheets.ROW_SQL} WHERE f.id = %s", (row["id"],)).fetchone()])
+    saved = db.execute(f"{sheets.ROW_SQL} WHERE f.id = %s", (row["id"],)).fetchone()
+    tasks.add_task(sheets.append, [saved])
+    # 디스코드에도 바로 알린다. 욕설로 막힌 의견도 '차단됨'을 붙여 보낸다 (잘못 막혔으면 시트에서 상태를 바꾼다)
+    tasks.add_task(discord.notify, saved)
     # 차단돼도 똑같이 pending으로 답한다 (알려주면 표현만 바꿔 다시 보내기 쉬워서)
     return {"id": row["id"], "status": "pending"}
 
