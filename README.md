@@ -28,6 +28,10 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 
 열쇠가 없거나 AI가 응답하지 않으면 챗봇·메뉴판 읽기는 `503`, 의견은 필터 없이 `pending`으로 저장된다.
 
+챗봇 하루 한도가 비정상적으로 빨리 줄면(10분에 50개, `CHAT_RUSH_PER_10MIN`) 그날은 봇 확인을 거치게 하려면 Cloudflare Turnstile 열쇠가 필요하다.
+Cloudflare 대시보드 → Turnstile에서 위젯을 만들고(호스트 이름에 화면 주소를 넣는다) `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`를 적는다. 둘 중 하나라도 없으면 봇 확인 없이 돈다.
+봇 확인만 빌려 쓰는 바깥 서비스라서, 서버나 화면을 Cloudflare로 옮기지 않아도 된다.
+
 구글 시트(관리자가 의견을 보고 보류·반영을 고르는 곳)를 쓰려면:
 
 1. Google Cloud 콘솔에서 프로젝트를 만들고 **Google Sheets API**를 켠다
@@ -45,6 +49,8 @@ AI_PROVIDER=claude
 CLAUDE_API_KEY=...
 GEMINI_API_KEY=...
 SECRET_KEY=...
+TURNSTILE_SITE_KEY=...
+TURNSTILE_SECRET_KEY=...
 GOOGLE_SHEET_ID=...
 GOOGLE_SERVICE_ACCOUNT_FILE=google-service-account.json
 ```
