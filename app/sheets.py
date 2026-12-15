@@ -66,6 +66,21 @@ def append(feedbacks):
         log.exception("구글 시트 쓰기 실패")
 
 
+def set_status(fid, status):
+    """시트에서 그 의견 줄의 상태 칸(H)을 바꾼다 (디스코드에서 처리했을 때). 실패해도 넘어간다."""
+    try:
+        s, rows = _session(), read()
+        if not s or rows is None:
+            return
+        line = next((i + 2 for i, r in enumerate(rows) if r and str(r[0]) == str(fid)), None)
+        if line is None:
+            return
+        r = s[0].put(f"{s[1]}/H{line}", params={"valueInputOption": "RAW"}, json={"values": [[LABELS[status]]]}, timeout=5)
+        r.raise_for_status()
+    except Exception:
+        log.exception("구글 시트 상태 바꾸기 실패")
+
+
 def sync(db):
     """시트에서 관리자가 고른 상태를 DB에 옮기고, 시트에 빠진 의견을 다시 추가한다."""
     # ponytail: 식당이 피드백 화면을 열 때마다 시트 전체를 읽는다. 의견이 수만 줄이 되면 2차 관리자 페이지로 옮긴다
