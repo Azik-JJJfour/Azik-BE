@@ -9,6 +9,7 @@
 import json
 import logging
 import os
+import re
 import urllib.request
 
 from cryptography.exceptions import InvalidSignature
@@ -22,7 +23,6 @@ from app.db import DB
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-LIMIT = 2000  # 디스코드 메시지 한 개의 최대 글자 수
 API = "https://discord.com/api/v10"
 # 디스코드 API는 봇 요청에 이 모양의 User-Agent 를 요구한다
 AGENT = "DiscordBot (https://github.com/Azik-JJJfour/Azik-BE, 1.0)"
@@ -32,20 +32,45 @@ BUTTONS = [("accepted", "반영", 3), ("held", "보류", 2), ("blocked", "차단
 MARKS = {"pending": "⏳ 대기", "accepted": "✅ 반영", "held": "⏸️ 보류", "blocked": "🚫 차단"}
 
 
-def message(f, by: str | None = None) -> str:
-    """'[식당 평가] 6호관 · 중식' 머리줄 + 내용 + 상태 줄 (+ 시트 링크)"""
+COLORS = {"pending": 0xF5A623, "accepted": 0x2EA043, "held": 0x8B949E, "blocked": 0xDA3633}  # 카드 왼쪽 띠 색
+# 식당 평가 글의 한 줄: '메뉴 이름: 좋아요' / '메뉴 이름: 아쉬워요, 짜요, 기타: 너무 식음'
+VOTE = re.compile(r"^(.+?): (좋아요|아쉬워요)(?:, (.+))?$")
+EXTRA = ("먹고 싶은 메뉴", "한 줄 의견")
+
+
+def _cut(text: str, n: int) -> str:
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def embed(f, by: str | None = None) -> dict:
+    """의견 한 건을 디스코드 카드(embed)로: 제목(시트 링크) · 메뉴별 👍/👎 · 먹고 싶은 메뉴 · 한 줄 의견 · 상태"""
     where = " · ".join(x for x in (f["cafeteria"], MEAL_NAMES.get(f["meal_type"])) if x)
-    blocked = " 🚫 욕설로 차단됨" if f["status"] == "blocked" and not by else ""
-    head = f"**[{'식당 평가' if f['kind'] == 'cafeteria' else '서비스 건의'}]** {where}".rstrip() + blocked
-    sheet = os.environ.get("GOOGLE_SHEET_ID")
-    foot = f"\n상태: {MARKS[f['status']]}" + (f" · {by}" if by else "")
-    if sheet:
-        foot += f"\n시트에서 보기: <https://docs.google.com/spreadsheets/d/{sheet}>"
-    body = f["content"]
-    room = LIMIT - len(head) - len(foot) - 2
-    if len(body) > room:
-        body = body[: room - 1] + "…"
-    return f"{head}\n{body}{foot}"
+    title = f"{where} 평가" if f["kind"] == "cafeteria" and where else "서비스 건의"
+    lines, fields = [], []
+    for line in f["content"].splitlines():
+        key = next((k for k in EXTRA if line.startswith(f"{k}: ")), None)
+        vote = VOTE.match(line) if f["kind"] == "cafeteria" else None
+        if key:
+            fields.append({"name": key, "value": _cut(line[len(key) + 2:], 1000), "inline": False})
+        elif f["kind"] == "cafeteria" and line.startswith("[") and line.endswith("메뉴 평가]"):
+            continue  # 제목에 이미 있다
+        elif vote:
+            name, verdict, why = vote.groups()
+            lines.append(f"👍 {name}" if verdict == "좋아요" else f"👎 {name}" + (f" — {why}" if why else ""))
+        else:
+            lines.append(line)
+    status = MARKS[f["status"]] + (f" · {by}" if by else " (욕설로 자동 차단)" if f["status"] == "blocked" else "")
+    card = {
+        "title": title,
+        "description": _cut("\n".join(lines), 4000) or "(내용 없음)",
+        "color": COLORS[f["status"]],
+        "fields": [*fields, {"name": "상태", "value": status, "inline": False}],
+        "footer": {"text": f"#{f['id']} · {f['source']}"},
+        "timestamp": f["created_at"].isoformat(),
+    }
+    if sheet := os.environ.get("GOOGLE_SHEET_ID"):
+        card["url"] = f"https://docs.google.com/spreadsheets/d/{sheet}"  # 제목을 누르면 시트가 열린다
+    return card
 
 
 def buttons(f):
@@ -65,7 +90,7 @@ def notify(f):
     if not f:
         return
     # 학생 글에 @everyone, @사람 이름이 있어도 아무도 부르지 않는다
-    payload = {"content": message(f), "allowed_mentions": {"parse": []}}
+    payload = {"embeds": [embed(f)], "allowed_mentions": {"parse": []}}
     token, channel, hook = (os.environ.get(k) for k in ("DISCORD_BOT_TOKEN", "DISCORD_CHANNEL_ID", "DISCORD_FEEDBACK_URL"))
     try:
         if token and channel:
@@ -109,4 +134,5 @@ async def interactions(request: Request, tasks: BackgroundTasks, db=DB):
     user = (data.get("member") or {}).get("user") or data.get("user") or {}
     by = user.get("global_name") or user.get("username") or "누군가"
     # 7: 버튼이 달린 그 메시지를 고친다
-    return {"type": 7, "data": {"content": message(f, by), "components": buttons(f), "allowed_mentions": {"parse": []}}}
+    # content 는 비운다 (카드 이전의 글자 알림도 카드로 바뀐다)
+    return {"type": 7, "data": {"content": "", "embeds": [embed(f, by)], "components": buttons(f), "allowed_mentions": {"parse": []}}}
