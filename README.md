@@ -38,6 +38,8 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 
 둘 중 하나라도 없으면 시트 없이 돈다 (의견 저장은 그대로 된다).
 
+새 의견을 디스코드로 바로 받으려면 채널 설정 → 연동 → 웹후크에서 주소를 만들어 `DISCORD_FEEDBACK_URL`에 적는다. 의견이 들어올 때마다 종류·식당·끼니·내용과 시트 링크가 올라온다 (욕설로 막힌 의견은 '차단됨'을 붙여서). 없으면 보내지 않는다.
+
 이 열쇠들은 프로젝트 폴더의 `.env` 파일에 한 줄에 하나씩 적어 두면 편하다 (`.env`는 깃에 올라가지 않는다).
 
 ```
@@ -47,6 +49,7 @@ GEMINI_API_KEY=...
 SECRET_KEY=...
 GOOGLE_SHEET_ID=...
 GOOGLE_SERVICE_ACCOUNT_FILE=google-service-account.json
+DISCORD_FEEDBACK_URL=...
 ```
 
 ## 실행
