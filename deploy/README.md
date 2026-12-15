@@ -32,6 +32,15 @@ docker exec azik-be-1 python -m app.seed   # 식당 링크와 PIN이 나온다. 
 echo '0 19 * * * root /opt/azik/Azik-BE/deploy/backup.sh' > /etc/cron.d/azik-backup   # 매일 새벽 4시(한국)
 ```
 
+## 이미 올라간 큰 사진 줄이기 (한 번만)
+
+새로 올리는 배식 사진은 올릴 때 긴 변 1600px로 줄어든다 (`app/photos.py`). 그 전에 올라간 폰 원본(3~4MB)은 아래로 한 번 줄인다.
+
+```sh
+sudo docker exec azik-be-1 python -m app.shrink_photos           # 무엇이 바뀔지만 보여준다
+sudo docker exec azik-be-1 python -m app.shrink_photos --apply   # 실제로 줄인다
+```
+
 ## 새 코드 올리기 (CI/CD)
 
 PR이 `main` 에 병합되면 저절로 배포된다.
