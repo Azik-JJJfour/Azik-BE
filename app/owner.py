@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
-from app import gemini, sheets
+from app import gemini, photos, sheets
 from app.db import DB, MEAL_HOURS_SQL, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
@@ -245,11 +245,17 @@ def parse_menus(image: list[UploadFile] | None = File(None), text: str | None = 
     return {"items": items, "notes": notes}
 
 
+# 사진 주소는 한 번 정하면 내용이 바뀌지 않으므로(새 사진은 늘 새 이름) 브라우저가 1년 동안 다시 받지 않게 한다.
+# 같은 이름에 다른 사진을 덮어쓰면 학생 화면에 옛 사진이 남으니, 사진을 바꿀 때도 꼭 새 이름으로 올릴 것
+PHOTO_CACHE = "public, max-age=31536000, immutable"
+
+
 def put_photo(key: str, data: bytes, content_type: str) -> str:
     """S3에 사진을 올리고 누구나 볼 수 있는 주소를 돌려준다."""
     if not S3_BUCKET:
         raise HTTPException(503, "사진 저장소가 설정되지 않았습니다.")
-    boto3.client("s3", region_name=AWS_REGION).put_object(Bucket=S3_BUCKET, Key=key, Body=data, ContentType=content_type)
+    boto3.client("s3", region_name=AWS_REGION).put_object(
+        Bucket=S3_BUCKET, Key=key, Body=data, ContentType=content_type, CacheControl=PHOTO_CACHE)
     return f"https://{S3_BUCKET}.s3.{AWS_REGION}.amazonaws.com/{key}"
 
 
@@ -262,7 +268,7 @@ def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=
         raise HTTPException(403, "고정 메뉴 식당은 사진을 등록하지 않습니다.")
     if meal_type not in cafeteria["meal_types"]:
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {meal_type}")
-    data, ext, content_type = read_image(image)
+    data, ext, content_type = photos.shrink(*read_image(image))
     day = today()
     count = db.execute("SELECT count(*) AS n FROM food_photos WHERE cafeteria_id = %s AND date = %s AND meal_type = %s",
                        (cafeteria["id"], day, meal_type)).fetchone()["n"]
