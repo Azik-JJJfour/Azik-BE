@@ -11,7 +11,7 @@
 |---|---|
 | `db.env` | `POSTGRES_USER=azik`, `POSTGRES_DB=azik`, `POSTGRES_PASSWORD` |
 | `site.env` | `SITE_HOST=16-178-142-166.sslip.io` (비밀은 아니지만 서버마다 다름) |
-| `be.env` | `SECRET_KEY`, `CLAUDE_API_KEY`(또는 `GEMINI_API_KEY`), `AI_PROVIDER`(`claude`/`gemini`, 없으면 클로드 열쇠가 있을 때 클로드), `S3_BUCKET`, `AWS_REGION`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_FILE=/secrets/google-service-account.json`, `PHOTO_BASE_URL`(사진 CDN 주소, 예: `https://d13t6tilwmbjew.cloudfront.net`. 없으면 S3 주소로 내보낸다), `DISCORD_FEEDBACK_URL`(새 의견을 알릴 디스코드 웹후크 주소. 배포 알림 `discord.url`과 다른 채널을 쓴다), `DISCORD_BOT_TOKEN`·`DISCORD_PUBLIC_KEY`·`DISCORD_CHANNEL_ID`(의견 알림에 반영·보류·차단 버튼을 달 때. 있으면 웹후크 대신 봇으로 보낸다) |
+| `be.env` | `SECRET_KEY`, `MASTER_PIN`(관리자용 마스터 PIN, 숫자 6자리. 모든 식당에 식당 PIN 대신 들어갈 수 있다. 없으면 꺼짐), `CLAUDE_API_KEY`(또는 `GEMINI_API_KEY`), `AI_PROVIDER`(`claude`/`gemini`, 없으면 클로드 열쇠가 있을 때 클로드), `S3_BUCKET`, `AWS_REGION`, `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_FILE=/secrets/google-service-account.json`, `PHOTO_BASE_URL`(사진 CDN 주소, 예: `https://d13t6tilwmbjew.cloudfront.net`. 없으면 S3 주소로 내보낸다), `DISCORD_FEEDBACK_URL`(새 의견을 알릴 디스코드 웹후크 주소. 배포 알림 `discord.url`과 다른 채널을 쓴다), `DISCORD_BOT_TOKEN`·`DISCORD_PUBLIC_KEY`·`DISCORD_CHANNEL_ID`(의견 알림에 반영·보류·차단 버튼을 달 때. 있으면 웹후크 대신 봇으로 보낸다) |
 | `discord.url` | 배포 알림을 보낼 디스코드 웹훅 주소 (`chmod 600`) |
 | `secrets/google-service-account.json` | 구글 시트 키 (`chown 10001`, `chmod 400`) |
 

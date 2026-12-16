@@ -235,6 +235,7 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 ```
 
 - `location`, `meal_hours`는 `GET /api/cafeterias`와 같은 모양
+- `pin`은 식당이 정한 PIN, 또는 관리자용 마스터 PIN(서버 환경변수 `MASTER_PIN`, 숫자 6자리. 없으면 꺼짐). 마스터 PIN으로는 모든 식당에 들어갈 수 있고, PIN 바꾸기(`PUT /api/owner/pin`)의 `current_pin`에도 쓸 수 있다. 틀리면 식당 PIN과 같이 실패 횟수가 올라가 5번이면 5분 잠긴다
 
 - 이후 식당 API는 모두 헤더 `Authorization: Bearer <token>` 필요. 토큰이 없거나 틀리면 `401`
 - 토큰 유효기간 30일 (홈 화면 바로가기라 매일 다시 입력하지 않도록)
