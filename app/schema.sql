@@ -126,3 +126,18 @@ ALTER TABLE notices ADD CONSTRAINT notices_meal_type_check CHECK (meal_type IN (
 ALTER TABLE meal_notes DROP CONSTRAINT IF EXISTS meal_notes_meal_type_check;
 ALTER TABLE meal_notes ADD CONSTRAINT meal_notes_meal_type_check CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner'));
 ALTER TABLE meal_hours ADD COLUMN IF NOT EXISTS note text;
+
+-- 다국어(#다국어): 학생 화면에 보이는 한국어 글(메뉴 이름·공지·안내)의 영어·중국어·일본어 번역.
+-- 원문 한 줄에 번역 한 줄이라, 백미밥처럼 자주 나오는 메뉴는 한 번만 번역해 모든 식당·날짜에 다시 쓴다.
+-- kind가 menu면 어떤 음식인지 한 문장 설명(desc_*)도 둔다. 틀린 번역은 이 표를 직접 고치면 그 뒤로 고친 글이 나간다
+CREATE TABLE IF NOT EXISTS translations (
+    ko         text PRIMARY KEY,
+    kind       text NOT NULL CHECK (kind IN ('menu', 'text')),
+    en         text NOT NULL,
+    zh         text NOT NULL,
+    ja         text NOT NULL,
+    desc_en    text,
+    desc_zh    text,
+    desc_ja    text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

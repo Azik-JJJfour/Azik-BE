@@ -135,6 +135,25 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 - `notices`도 그 날짜에 올린 것만 온다. 날짜가 바뀌면 자동으로 비어 있다
 - 메뉴도 사진도 없는 끼니는 `meals`에서 빠지지만, 공지가 있으면 `items`가 빈 채로 나온다 (예: "오늘 저녁은 쉬어요")
 
+#### 다국어 (`?lang=en|zh|ja`)
+
+`GET /api/menus`와 `GET /api/cafeterias`에 `lang`을 주면 원문은 그대로 두고 번역을 `*_tr` 칸으로 붙인다. 다른 값이면 `422`, 안 주면 지금과 같은 응답이다.
+
+| 위치 | 붙는 칸 |
+|---|---|
+| 식당 | `name_tr` (메뉴 응답·식당 목록), `location_tr`, `directions_tr`, `info_tr`(목록, 식당 목록만) |
+| `meal_hours[]` (식당 목록) | `price_label_tr`, `note_tr` |
+| 끼니 | `note_tr`, `notices[].content_tr` |
+| 메뉴 | `name_tr`, `description`(어떤 음식인지 한 문장), `corner_tr`, `sold_out.substitute_tr` |
+
+```json
+{ "id": 812, "name": "제육볶음", "name_tr": "Spicy Stir-fried Pork",
+  "description": "Thin pork slices stir-fried in a sweet and spicy red pepper sauce.", "corner": null, "corner_tr": null, ... }
+```
+
+- 번역은 AI가 글이 생길 때(메뉴판 읽기 직후, 메뉴 저장, 공지·품절 올리기) 뒤에서 미리 해 두고, 같은 글은 다시 번역하지 않는다 (`translations` 표)
+- 아직 번역이 없는 글은 `*_tr`·`description`이 `null`이다. 화면은 한국어 원문을 보여주면 되고, 서버가 그때 번역을 걸어서 몇 초 뒤 다시 부르면 채워진다
+
 ### `POST /api/feedbacks` — 의견 · 건의 보내기
 
 말풍선 의견(식당), 서비스 건의, MCP `send_feedback` 공통.

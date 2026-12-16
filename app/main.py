@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from app import ai, discord, photos as photo_files, sheets
+from app import ai, discord, i18n, photos as photo_files, sheets
 from app.db import DB, MEAL_HOURS_SQL, init_schema, today
 from app.owner import router as owner_router
 
@@ -39,23 +39,40 @@ def bad_value(request, exc):
     return JSONResponse({"detail": "입력값이 올바르지 않습니다."}, status_code=400)
 
 
+def _ask_later(tasks: BackgroundTasks, tr: i18n.Lookup):
+    """아직 번역이 없는 글은 이번엔 한국어로 보내고, 답을 보낸 뒤 번역을 건다."""
+    for kind, texts in tr.missing().items():
+        tasks.add_task(i18n.ensure, texts, kind)
+
+
 @app.get("/api/cafeterias")
-def list_cafeterias(db=DB):
+def list_cafeterias(tasks: BackgroundTasks, lang: i18n.Lang | None = None, db=DB):
     rows = db.execute(
         f"SELECT id, name, menu_fixed, meal_types, close_time, open_weekdays, location, directions, info, {MEAL_HOURS_SQL} FROM cafeterias ORDER BY id"
     ).fetchall()
     for r in rows:
         r["close_time"] = r["close_time"].strftime("%H:%M")
+    if lang:
+        # 번역은 *_tr 칸에 따로 넣는다. 원문은 그대로 두어 한국어 이름을 함께 보여줄 수 있게 한다
+        tr = i18n.Lookup(db, lang, {"text": i18n.cafeteria_texts(db)})
+        for r in rows:
+            r |= {"name_tr": tr.name(r["name"]), "location_tr": tr.name(r["location"]),
+                  "directions_tr": tr.name(r["directions"]), "info_tr": [tr.name(x) for x in r["info"]]}
+            for h in r["meal_hours"]:
+                h |= {"price_label_tr": tr.name(h["price_label"]), "note_tr": tr.name(h["note"])}
+        _ask_later(tasks, tr)
     return rows
 
 
 @app.get("/api/menus")
 def get_menus(
+    tasks: BackgroundTasks,
     day: date | None = Query(None, alias="date"),
     start: date | None = Query(None, alias="from"),
     end: date | None = Query(None, alias="to"),
     cafeteria_id: int | None = None,
     meal_type: MealType | None = None,
+    lang: i18n.Lang | None = None,
     db=DB,
 ):
     if start or end:
@@ -131,7 +148,30 @@ def get_menus(
                     })
             out.append({"id": c["id"], "name": c["name"], "meals": meals})
         days.append({"date": d, "cafeterias": out})
+    if lang:
+        _add_translations(db, lang, days, items, sold_outs, notices, notes, tasks)
     return {"days": days}
+
+
+def _add_translations(db, lang, days, items, sold_outs, notices, notes, tasks):
+    """메뉴 응답에 번역을 *_tr 칸으로 붙인다. 메뉴는 어떤 음식인지 설명(description)도 붙는다. 번역이 없으면 null."""
+    tr = i18n.Lookup(db, lang, {
+        "menu": [i["name"] for i in items] + [s["substitute"] for s in sold_outs.values()],
+        "text": [i["corner"] for i in items] + [n["content"] for ns in notices.values() for n in ns]
+                + list(notes.values()) + [c["name"] for d in days for c in d["cafeterias"]],
+    })
+    for d in days:
+        for c in d["cafeterias"]:
+            c["name_tr"] = tr.name(c["name"])
+            for m in c["meals"]:
+                m["note_tr"] = tr.name(m["note"])
+                m["notices"] = [n | {"content_tr": tr.name(n["content"])} for n in m["notices"]]
+                for i in m["items"]:
+                    i |= {"name_tr": tr.name(i["name"]), "description": tr.description(i["name"]),
+                          "corner_tr": tr.name(i["corner"])}
+                    if i["sold_out"]:
+                        i["sold_out"] = i["sold_out"] | {"substitute_tr": tr.name(i["sold_out"]["substitute"])}
+    _ask_later(tasks, tr)
 
 
 # 로그인이 없어 사람마다 정확히 셀 수 없으므로, 서비스 전체의 하루 한도로 제미나이 요금과 도배를 막는다
@@ -245,9 +285,9 @@ def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
         return JSONResponse({"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}, status_code=429)
     db.execute("INSERT INTO chat_log DEFAULT VALUES")
     start = today()
-    menus = get_menus(day=None, start=start, end=start + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None, db=db)
+    menus = get_menus(tasks=None, day=None, start=start, end=start + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None, db=db)
     days = [{**d, "weekday": "월화수목금토일"[date.fromisoformat(str(d["date"])).weekday()]} for d in menus["days"]]
-    context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(db=db), "days": days}),
+    context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(tasks=None, db=db), "days": days}),
                          ensure_ascii=False, default=str)
     # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수와 기록도 되돌려진다
     return {"reply": ai.chat(body.message, context), "remaining": CHAT_PER_DAY - used["count"]}

@@ -27,6 +27,23 @@ def ai(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def translator(monkeypatch):
+    """테스트에서는 진짜 AI 대신 정해진 모양으로 번역한다 ("떡갈비" → "en:떡갈비"). down이면 AI가 응답하지 않는 상황."""
+    tr = SimpleNamespace(calls=[], down=False)
+
+    def fake_translate(texts, kind):
+        tr.calls.append((list(texts), kind))
+        if tr.down:
+            raise HTTPException(503, "AI가 잠시 응답하지 않아요.")
+        desc = (lambda lang, t: f"{lang} desc:{t}") if kind == "menu" else (lambda lang, t: None)
+        return [ai_module.Translation(ko=t, en=f"en:{t}", zh=f"zh:{t}", ja=f"ja:{t}",
+                                      desc_en=desc("en", t), desc_zh=desc("zh", t), desc_ja=desc("ja", t)) for t in texts]
+
+    monkeypatch.setattr(ai_module, "translate", fake_translate)
+    return tr
+
+
+@pytest.fixture(autouse=True)
 def sheet(monkeypatch):
     """테스트에서는 진짜 구글 시트 대신 sheet.rows(2행부터의 줄 목록)를 쓴다. sheet.down이면 연결 실패."""
     sheet = SimpleNamespace(rows=[], down=False, params=None)
