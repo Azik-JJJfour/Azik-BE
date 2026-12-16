@@ -144,10 +144,10 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 | 식당 | `name_tr` (메뉴 응답·식당 목록), `location_tr`, `directions_tr`, `info_tr`(목록, 식당 목록만) |
 | `meal_hours[]` (식당 목록) | `price_label_tr`, `note_tr` |
 | 끼니 | `note_tr`, `notices[].content_tr` |
-| 메뉴 | `name_tr`, `description`(어떤 음식인지 한 문장), `corner_tr`, `sold_out.substitute_tr` |
+| 메뉴 | `name_tr`, `name_roman`(한국어 소리대로 로마자, 김말이 → Gimmari), `description`(어떤 음식인지 한 문장), `corner_tr`, `sold_out.substitute_tr` |
 
 ```json
-{ "id": 812, "name": "제육볶음", "name_tr": "Spicy Stir-fried Pork",
+{ "id": 812, "name": "제육볶음", "name_tr": "Spicy Stir-fried Pork", "name_roman": "Jeyuk Bokkeum",
   "description": "Thin pork slices stir-fried in a sweet and spicy red pepper sauce.", "corner": null, "corner_tr": null, ... }
 ```
 
@@ -200,6 +200,7 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 |---|---|---|
 | `message` | O | 질문 (1~500자) |
 | `turnstile_token` | X | 봇 확인 통과증. 서버가 `403`으로 요구한 날에만 보낸다 (아래 "봇 확인") |
+| `lang` | X | `en` / `zh` / `ja`. 주면 그 언어로 답하고, 메뉴는 번역 이름 뒤에 한국어 이름을 붙인다 (예: Spicy Pork (제육볶음)). 다른 값이면 `422` |
 
 응답 `200`:
 ```json

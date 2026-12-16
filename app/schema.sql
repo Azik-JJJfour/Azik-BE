@@ -141,3 +141,6 @@ CREATE TABLE IF NOT EXISTS translations (
     desc_ja    text,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- 메뉴 이름을 한국어 소리대로 로마자로 적은 것 (김말이 → Gimmari). 식당에서 한국어로 말할 때 쓴다
+ALTER TABLE translations ADD COLUMN IF NOT EXISTS roman text;

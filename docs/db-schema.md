@@ -259,9 +259,11 @@ erDiagram
 | kind | text | NOT NULL, `menu` / `text` | 메뉴면 설명까지, 안내 글이면 번역만 |
 | en, zh, ja | text | NOT NULL | 영어, 중국어 간체, 일본어 |
 | desc_en, desc_zh, desc_ja | text | | 메뉴만: 어떤 음식인지 한 문장 |
+| roman | text | | 메뉴만: 한국어 소리대로 로마자 (김말이 → Gimmari). 식당에서 한국어로 말할 때 쓴다. 비어 있으면 다음에 볼 때 로마자만 채운다 |
 | created_at | timestamptz | NOT NULL, 기본 now() | |
 
 - AI가 글이 생길 때 뒤에서 채운다 (`app/i18n.py`). 처음 한 번은 이미 있는 글을 모두 번역해 둔다: `python -m app.i18n`
+- 교수회관 고정 메뉴 6개는 식당 메뉴판의 공식 영·중·일 이름을 쓴다 (`app/i18n.py`의 `OFFICIAL`). 서버를 켤 때마다 넣고, AI 번역이 먼저 있어도 덮는다
 - 번역이 틀리면 이 표의 그 줄을 직접 고친다. 다시 번역하지 않으므로 고친 글이 계속 쓰인다. 지우면 다음에 볼 때 다시 번역된다
 
 ## 시드 데이터 (처음에 넣어둘 것)
