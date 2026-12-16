@@ -164,7 +164,8 @@ def test_menu_translated_before_roman_column_gets_roman(ctx, translator):
 
 def test_description_from_old_rule_is_hidden_and_rewritten(ctx, translator):
     """설명 규칙이 바뀌면 예전 설명은 숨기고, 학생이 볼 때 설명만 다시 쓴다 (이름은 그대로)"""
-    c, _ = ctx
+    c, cafs = ctx
+    save(c, cafs["6호관"], ["제육볶음", "백미밥"])
     with connect() as db:
         db.execute("UPDATE translations SET desc_v = 1, desc_en = 'Salad with a tangy house dressing.', en = 'Fixed by hand' "
                    "WHERE ko = '백미밥'")
