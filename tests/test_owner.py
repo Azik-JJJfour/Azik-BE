@@ -648,7 +648,7 @@ def test_discord_buttons(ctx, sheet, monkeypatch):
     click = {"type": 3, "data": {"custom_id": f"fb:{fid}:accepted"}, "member": {"user": {"username": "iseul", "global_name": "이슬"}}}
     assert send(click, sign=False).status_code == 401 and status_of(fid) == "pending"  # 남이 꾸민 요청은 상태를 못 바꾼다
     r = send(click).json()
-    assert r["type"] == 7 and "상태: ✅ 반영 · 이슬" in r["data"]["content"]
+    assert r["type"] == 7 and r["data"]["embeds"][0]["fields"][-1]["value"] == "✅ 반영 · 이슬"
     assert status_of(fid) == "accepted"
     assert [row[7] for row in sheet.rows if str(row[0]) == str(fid)] == ["반영"]  # 시트도 같이 바뀐다 (안 바꾸면 동기화 때 되돌아감)
     assert send({"type": 3, "data": {"custom_id": f"fb:{fid}:hacked"}}).json()["type"] == 4  # 모르는 버튼
