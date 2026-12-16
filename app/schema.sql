@@ -99,8 +99,8 @@ CREATE TABLE IF NOT EXISTS meal_notes (
 
 -- 이미 만들어진 표에 나중에 더한 칸 (CREATE TABLE IF NOT EXISTS는 있는 표를 건드리지 않아서 따로 더한다)
 ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS location text;
-ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS info text[] NOT NULL DEFAULT '{}';  -- 이용 안내 줄들 ("외부인도 이용할 수 있어요")
-ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS directions text;  -- 찾아오는 길 "GS25 편의점 안쪽에 있어요"
+ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS info text[] NOT NULL DEFAULT '{}';  -- 이용 안내 줄들 ("외부인 이용 가능")
+ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS directions text;  -- 찾아오는 길 "GS25 편의점 안쪽"
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS corner text;  -- 교수회관 "돌담 밥상" / "돌담 국수"
 -- 끼니마다 사진을 여러 장 올리고 그중 한 장을 대표로 고른다 (예전에는 끼니마다 1장이라 다시 올리면 바뀌었다)
 ALTER TABLE food_photos DROP CONSTRAINT IF EXISTS food_photos_cafeteria_id_date_meal_type_key;

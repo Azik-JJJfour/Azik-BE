@@ -50,7 +50,7 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
     "open_weekdays": [1, 2, 3, 4, 5],
     "location": "교수회관",
     "directions": null,
-    "info": ["외부인도 이용할 수 있어요", "키오스크는 카드 결제만 돼요. 현금은 식당에 문의해 주세요"],
+    "info": ["외부인 이용 가능", "키오스크 카드 결제만 가능, 현금은 식당 문의"],
     "meal_hours": [
       { "meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00", "price_label": "8,000원 (잇츠미 조합원 7,000원)", "note": null }
     ]
@@ -62,7 +62,7 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 - `weekdays`: 1=월 … 7=일. 목록에 없는 요일은 그 끼니를 하지 않는다
 - `price_label`: 화면에 그대로 보여줄 가격 문구. 없으면 `null`
 - `info`: 이용 안내 줄들 (결제 방법, 외부인 이용, 문의처 등). 없으면 `[]`
-- `directions`: 찾아오는 길 ("GS25 편의점 안쪽에 있어요"). 없으면 `null`
+- `directions`: 찾아오는 길 ("GS25 편의점 안쪽"). 없으면 `null`
 - `note`: 시간 옆에 붙이는 안내 ("식권 14:00 마감", "한정 수량, 다 팔리면 마감"). 없으면 `null`
 - `close_time`은 MCP가 쓰고 있어서 그대로 둔다
 

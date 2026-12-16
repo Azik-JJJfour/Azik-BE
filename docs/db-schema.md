@@ -108,7 +108,7 @@ erDiagram
 | pin_fail_count | int | NOT NULL, 기본 0 | PIN 연속 실패 횟수 |
 | pin_locked_until | timestamptz | NULL 허용 | 5번 틀리면 5분 잠금. 잠금이 끝나는 시각 |
 | location | text | NULL 허용 | 화면에 보여줄 위치. 예: "학생생활관 6호관 F동 지하 1층" |
-| directions | text | NULL 허용 | 찾아오는 길. 예: "GS25 편의점 안쪽에 있어요" |
+| directions | text | NULL 허용 | 찾아오는 길. 예: "GS25 편의점 안쪽" |
 | info | text[] | NOT NULL, 기본 `{}` | 이용 안내 줄들 (결제 방법, 외부인 이용, 문의처 등). 값은 `app/seed.py`의 `INFO` |
 
 > PIN은 6자리라도 경우의 수가 100만 개뿐이다. 잠금이 없으면 프로그램으로 금방 다 맞혀볼 수 있어서 잠금 칸을 둔다.
