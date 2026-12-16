@@ -79,9 +79,25 @@ def guess_lang(text: str) -> Literal["ko", "en", "zh", "ja"] | None:
     return None
 
 
+# 식당 이름은 화면·챗봇 어디서나 같게 보이도록 AI 대신 정해 둔다 (AI가 1호관을 Building 1로 옮겼다)
+# ko: (en, zh, ja)
+CAFETERIA_NAMES: dict[str, tuple[str, str, str]] = {
+    "교수회관": ("Faculty Hall", "教授会馆", "教授会館"),
+    "6호관": ("Dorm 6", "6号宿舍楼", "6号館（寮）"),
+    "1호관": ("Dorm 1", "1号宿舍楼", "1号館（寮）"),
+    "백두관": ("Baekdu Hall", "白头馆", "白頭館"),
+}
+
+
 def save_official() -> None:
-    """메뉴판의 공식 번역을 넣는다. 서버를 켤 때마다 부르고, 먼저 들어간 AI 번역이 있어도 공식 이름으로 덮는다"""
+    """메뉴판의 공식 번역과 식당 이름을 넣는다. 서버를 켤 때마다 부르고, 먼저 들어간 AI 번역이 있어도 덮는다"""
     with connect() as db:
+        for ko, (en, zh, ja) in CAFETERIA_NAMES.items():
+            db.execute(
+                """INSERT INTO translations (ko, kind, en, zh, ja) VALUES (%s, 'text', %s, %s, %s)
+                   ON CONFLICT (ko) DO UPDATE SET kind = 'text', en = EXCLUDED.en, zh = EXCLUDED.zh, ja = EXCLUDED.ja""",
+                (ko, en, zh, ja),
+            )
         for ko, (en, zh, ja, d_en, d_zh, d_ja, roman) in OFFICIAL.items():
             db.execute(
                 """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman, desc_v)

@@ -102,7 +102,7 @@ def test_cafeteria_info_translated(ctx):
     c, _ = ctx
     c.get("/api/cafeterias", params={"lang": "en"})  # 처음 볼 때 번역을 건다
     six = c.get("/api/cafeterias", params={"lang": "en"}).json()[1]
-    assert six["name_tr"] == "en:6호관" and six["location_tr"] == f"en:{six['location']}"
+    assert six["name_tr"] == "Dorm 6" and six["location_tr"] == f"en:{six['location']}"
     assert six["info_tr"] == [f"en:{x}" for x in six["info"]]
     assert all(h["price_label_tr"] == (h["price_label"] and f"en:{h['price_label']}") for h in six["meal_hours"])
     assert "name_tr" not in c.get("/api/cafeterias").json()[1]
@@ -186,3 +186,13 @@ def test_description_from_old_rule_is_hidden_and_rewritten(ctx, translator):
 def test_translate_prompt_keeps_description_to_the_name():
     rule = ai_module.TRANSLATE_PROMPT["menu"]
     assert "이름에 적힌 것만" in rule and "house dressing" in rule and "Baengmibap" in rule
+
+
+def test_cafeteria_names_are_fixed(ctx):
+    """식당 이름은 AI가 아니라 정해 둔 이름을 쓴다 (1호관 → Dorm 1)"""
+    c, _ = ctx
+    with connect() as db:
+        db.execute("UPDATE translations SET en = 'Building 1' WHERE ko = '1호관'")
+    i18n.save_official()  # 서버를 켤 때마다 다시 넣는다
+    names = {x["name"]: x["name_tr"] for x in c.get("/api/cafeterias", params={"lang": "en"}).json()}
+    assert names["1호관"] == "Dorm 1" and names["6호관"] == "Dorm 6" and names["교수회관"] == "Faculty Hall"
