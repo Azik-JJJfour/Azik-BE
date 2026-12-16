@@ -461,18 +461,17 @@ def test_sheet_sync(ctx, ai, sheet):
     fid = c.post("/api/feedbacks", json={"kind": "cafeteria", "cafeteria_id": six["id"], "meal_type": "lunch", "content": "=1+1 맛있어요", "source": "web"}).json()["id"]
     ai.answer = ai_module._Verdict(abusive=True)
     bad = c.post("/api/feedbacks", json={"kind": "service", "content": "욕", "source": "mcp"}).json()["id"]
-    assert [r[:1] + r[2:] for r in sheet.rows] == [
-        [fid, "식당", "6호관", "중식", "=1+1 맛있어요", "web", "대기"],
-        [bad, "서비스", "", "", "욕", "mcp", "차단"],
-    ]
+    # 식당 의견은 '학생의견', 서비스 의견은 '학생서비스의견' 탭에 따로 적는다
+    assert [r[:1] + r[2:] for r in sheet.tabs["학생의견"]] == [[fid, "식당", "6호관", "중식", "=1+1 맛있어요", "web", "대기"]]
+    assert [r[:1] + r[2:] for r in sheet.tabs["학생서비스의견"]] == [[bad, "서비스", "", "", "욕", "mcp", "차단"]]
     assert sheet.params["valueInputOption"] == "RAW"  # =로 시작해도 수식으로 실행하지 않는다
 
     def mine():
         return [f["id"] for f in c.get("/api/owner/feedbacks", headers=six["auth"]).json()]
 
     assert fid not in mine()
-    sheet.rows[0][7] = "반영"  # 관리자가 시트에서 반영으로 바꿈
-    sheet.rows[1][7] = "아무말"  # 모르는 상태는 무시
+    sheet.tabs["학생의견"][0][7] = "반영"  # 관리자가 시트에서 반영으로 바꿈
+    sheet.tabs["학생서비스의견"][0][7] = "아무말"  # 모르는 상태는 무시
     assert fid in mine()
     with connect() as conn:
         assert conn.execute("SELECT reviewed_at FROM feedbacks WHERE id = %s", (fid,)).fetchone()["reviewed_at"]
@@ -485,8 +484,8 @@ def test_sheet_sync(ctx, ai, sheet):
     with connect() as conn:
         conn.execute("UPDATE feedbacks SET created_at = created_at - interval '2 minutes' WHERE id = %s", (lost.json()["id"],))
     mine()  # 다음 동기화 때 시트에 빠진 줄을 다시 넣는다
-    assert [r[0] for r in sheet.rows].count(lost.json()["id"]) == 1
-
+    assert [r[0] for r in sheet.tabs["학생서비스의견"]].count(lost.json()["id"]) == 1
+    assert lost.json()["id"] not in [r[0] for r in sheet.tabs["학생의견"]]
 
 # ---------- 메뉴판 → 메뉴 초안 ----------
 
@@ -666,5 +665,13 @@ def test_discord_buttons(ctx, sheet, monkeypatch):
     r = send(click).json()
     assert r["type"] == 7 and r["data"]["embeds"][0]["fields"][-1]["value"] == "✅ 반영 · 이슬"
     assert status_of(fid) == "accepted"
-    assert [row[7] for row in sheet.rows if str(row[0]) == str(fid)] == ["반영"]  # 시트도 같이 바뀐다 (안 바꾸면 동기화 때 되돌아감)
+    assert [row[7] for row in sheet.tabs["학생서비스의견"] if str(row[0]) == str(fid)] == ["반영"]  # 시트도 같이 바뀐다 (안 바꾸면 동기화 때 되돌아감)
     assert send({"type": 3, "data": {"custom_id": f"fb:{fid}:hacked"}}).json()["type"] == 4  # 모르는 버튼
+
+
+def test_sheet_old_row_in_first_tab(ctx, sheet):
+    """탭을 나누기 전에 '학생의견' 탭에 적힌 서비스 의견도 디스코드에서 상태를 바꾸면 그 줄이 바뀐다"""
+    from app import sheets
+    sheet.tabs["학생의견"].append([99, "2026-12-15 10:00", "서비스", "", "", "다크모드", "web", "대기"])
+    sheets.set_status(99, "held", "service")
+    assert sheet.tabs["학생의견"][0][7] == "보류"

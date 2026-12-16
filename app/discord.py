@@ -130,7 +130,7 @@ async def interactions(request: Request, tasks: BackgroundTasks, db=DB):
     if not f:
         return {"type": 4, "data": {"content": "없는 의견이에요.", "flags": 64}}
     # 시트는 식당 화면을 열 때 DB로 옮겨지는 원본이라 같이 바꾼다 (안 바꾸면 다음 동기화 때 되돌아간다). 디스코드는 3초 안에 답을 받아야 해서 답한 뒤에 쓴다
-    tasks.add_task(sheets.set_status, f["id"], status)
+    tasks.add_task(sheets.set_status, f["id"], status, f["kind"])
     user = (data.get("member") or {}).get("user") or data.get("user") or {}
     by = user.get("global_name") or user.get("username") or "누군가"
     # 7: 버튼이 달린 그 메시지를 고친다
