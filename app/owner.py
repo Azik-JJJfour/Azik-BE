@@ -59,11 +59,18 @@ class Login(BaseModel):
 PIN_ROW_SQL = f"SELECT *, pin_locked_until > now() AS locked, {MEAL_HOURS_SQL} FROM cafeterias WHERE {{}} = %s FOR UPDATE"
 
 
+def _is_master_pin(pin: str) -> bool:
+    """관리자용 마스터 PIN: 서버 환경변수 MASTER_PIN(숫자 6자리)이 있으면 모든 식당에 식당 PIN 대신 쓸 수 있다.
+    식당이 정한 PIN은 그대로 되고, 틀리면 식당 PIN과 똑같이 실패 횟수가 올라가 잠긴다. 없거나 6자리 숫자가 아니면 꺼진다."""
+    master = os.environ.get("MASTER_PIN", "")
+    return len(master) == 6 and master.isdigit() and hmac.compare_digest(pin.encode(), master.encode())
+
+
 def _check_pin(db, c, pin: str):
     """잠겨 있으면 429, PIN이 틀리면 실패 횟수를 올리고 401. 5번 틀리면 5분 잠근다. c는 PIN_ROW_SQL로 읽은 식당."""
     if c["locked"]:
         raise HTTPException(429, f"PIN을 {MAX_FAILS}번 틀려서 잠겼어요. {LOCK_MINUTES}분 뒤에 다시 해 주세요.")
-    if not bcrypt.checkpw(pin.encode(), c["pin_hash"].encode()):
+    if not (bcrypt.checkpw(pin.encode(), c["pin_hash"].encode()) or _is_master_pin(pin)):
         fails = c["pin_fail_count"] + 1
         if fails >= MAX_FAILS:
             db.execute("UPDATE cafeterias SET pin_fail_count = 0, pin_locked_until = now() + make_interval(mins => %s) WHERE id = %s",

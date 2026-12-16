@@ -96,6 +96,22 @@ def test_login_locks_after_five_failures(ctx):
     assert c.post("/api/owner/login", json={"slug": one["slug"], "pin": one["pin"]}).status_code == 200
 
 
+def test_master_pin_opens_every_cafeteria(ctx, monkeypatch):
+    c, cafs = ctx
+    login = lambda caf, pin: c.post("/api/owner/login", json={"slug": caf["slug"], "pin": pin}).status_code
+    master = next(p for p in ("482910", "573021") if all(caf["pin"] != p for caf in cafs.values()))
+    assert all(login(caf, master) == 401 for caf in cafs.values())  # 환경변수가 없으면 꺼져 있다
+    for caf in cafs.values():  # 위에서 틀린 횟수를 되돌린다
+        login(caf, caf["pin"])
+
+    monkeypatch.setenv("MASTER_PIN", master)
+    assert all(login(caf, master) == 200 for caf in cafs.values())
+    assert all(login(caf, caf["pin"]) == 200 for caf in cafs.values())  # 식당 PIN도 그대로 된다
+    monkeypatch.setenv("MASTER_PIN", "12345")  # 6자리 숫자가 아니면 꺼진다
+    assert login(cafs["6호관"], "12345") == 401
+    login(cafs["6호관"], cafs["6호관"]["pin"])
+
+
 def test_change_pin(ctx):
     c, cafs = ctx
     prof = cafs["교수회관"]
