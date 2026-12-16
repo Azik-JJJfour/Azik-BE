@@ -145,6 +145,9 @@ def test_chat_answers_in_chosen_language(ctx, ai):
     assert "영어(English)로 답한다" in prompt and "name_tr" in prompt and "en:제육볶음" in prompt  # 번역 이름을 함께 넘긴다
     c.post("/api/chat", json={"message": "점심 뭐야?"}, headers=me)
     assert "한국어로 답한다" in ai.calls[-1][1] and "en:제육볶음" not in ai.calls[-1][1]
+    # 화면이 한국어여도 영어로 물으면 영어로 답하게 한다 (메뉴 이름 뒤에 한국어)
+    c.post("/api/chat", json={"message": "I wanna fresh vegetable"}, headers=me)
+    assert "질문을 쓴 언어로" in ai.calls[-1][1] and "괄호에 한국어 이름" in ai.calls[-1][1]
     assert c.post("/api/chat", json={"message": "hi", "lang": "fr"}, headers=me).status_code == 422
 
 
