@@ -69,6 +69,17 @@ def test_baekdu_hall_lunch_is_two_meals(client):
     assert meals_of(client.get("/api/menus", params={"date": TUE}).json(), "백두관")["lunch2"]["items"][0]["name"] == "돈가스"
 
 
+def test_startup_syncs_details(client):
+    """서버가 켜지면 seed.py 의 찾아오는 길·이용 안내로 맞춘다 (손으로 seed 를 돌리지 않아도 배포만 하면 반영)"""
+    with connect() as conn:
+        conn.execute("UPDATE cafeterias SET directions = NULL, info = '{예전 문장이에요}'")
+    with TestClient(app):  # 서버를 다시 켠다
+        pass
+    body = client.get("/api/cafeterias").json()
+    assert body[2]["directions"] == "GS25 편의점 안쪽"
+    assert body[0]["info"][0] == "외부인 이용 가능"
+
+
 def test_seed_adds_missing_cafeteria_only(client):
     """나중에 더한 식당(백두관)만 새로 만들고 PIN을 낸다. 이미 있는 식당의 링크·PIN은 그대로"""
     with connect() as conn:

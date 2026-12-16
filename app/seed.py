@@ -120,6 +120,16 @@ def fill_details(conn):
                      (corner, ids["교수회관"], item))
 
 
+def sync_details():
+    """서버가 켜질 때(배포 때마다) 부른다: 식당이 모두 있으면 끼니·위치·찾아오는 길·이용 안내·운영 시간·메뉴 코너를 이 파일 값으로 맞춘다.
+    그래서 이 파일만 고쳐 병합하면 화면에 반영된다 (사장님 화면에서는 이 값들을 고치지 않는다).
+    식당을 처음 만드는 일(링크·PIN 발급)은 하지 않는다. 그건 서버에서 `python -m app.seed` 로만"""
+    with connect() as conn:
+        names = {r["name"] for r in conn.execute("SELECT name FROM cafeterias")}
+        if all(name in names for name, *_ in CAFETERIAS):
+            fill_details(conn)
+
+
 def seed(conn):
     """없는 식당을 넣고 새로 만든 식당의 [(이름, slug, pin)]을 돌려준다. 모두 있으면 빈 목록. 위치·운영 시간·코너는 언제나 맞춘다."""
     created = []
