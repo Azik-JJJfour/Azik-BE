@@ -287,11 +287,14 @@ def chat(body: Chat, tasks: BackgroundTasks, x_client_id: UUID = Header(), db=DB
         return JSONResponse({"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}, status_code=429)
     db.execute("INSERT INTO chat_log DEFAULT VALUES")
     start = today()
-    # 다른 언어로 물으면 메뉴·안내 번역(*_tr, description)도 같이 넘겨 그 이름으로 답하게 한다
+    # 다른 언어로 물으면 메뉴·안내 번역(*_tr, description)도 같이 넘겨 그 이름으로 답하게 한다.
+    # 화면이 한국어여도 영어로 물으면 영어 번역을 넘긴다 (질문 글자로 언어를 짐작한다)
+    asked = i18n.guess_lang(body.message)
+    names = None if asked == "ko" else asked or body.lang
     menus = get_menus(tasks=tasks, day=None, start=start, end=start + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None,
-                      lang=body.lang, db=db)
+                      lang=names, db=db)
     days = [{**d, "weekday": "월화수목금토일"[date.fromisoformat(str(d["date"])).weekday()]} for d in menus["days"]]
-    context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(tasks=tasks, lang=body.lang, db=db), "days": days}),
+    context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(tasks=tasks, lang=names, db=db), "days": days}),
                          ensure_ascii=False, default=str)
     # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수와 기록도 되돌려진다
-    return {"reply": ai.chat(body.message, context, body.lang), "remaining": CHAT_PER_DAY - used["count"]}
+    return {"reply": ai.chat(body.message, context, body.lang, translated=names is not None), "remaining": CHAT_PER_DAY - used["count"]}

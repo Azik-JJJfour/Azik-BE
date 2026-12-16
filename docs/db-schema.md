@@ -260,7 +260,7 @@ erDiagram
 | en, zh, ja | text | NOT NULL | 영어, 중국어 간체, 일본어 |
 | desc_en, desc_zh, desc_ja | text | | 메뉴만: 어떤 음식인지 한 문장 |
 | roman | text | | 메뉴만: 한국어 소리대로 로마자 (김말이 → Gimmari). 식당에서 한국어로 말할 때 쓴다. 비어 있으면 다음에 볼 때 로마자만 채운다 |
-| desc_v | smallint | NOT NULL, 기본 1 | 메뉴 설명을 쓴 규칙의 버전 (`app/i18n.py` `DESC_V`). 지금보다 낮으면 설명을 숨기고 다음에 볼 때 설명만 다시 쓴다 |
+| desc_v | smallint | NOT NULL, 기본 1 | 메뉴 설명·로마자를 쓴 규칙의 버전 (`app/i18n.py` `DESC_V`). 지금보다 낮으면 설명·로마자를 숨기고 다음에 볼 때 그것만 다시 쓴다 |
 | created_at | timestamptz | NOT NULL, 기본 now() | |
 
 - AI가 글이 생길 때 뒤에서 채운다 (`app/i18n.py`). 처음 한 번은 이미 있는 글을 모두 번역해 둔다: `python -m app.i18n`
