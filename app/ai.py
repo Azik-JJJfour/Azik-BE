@@ -48,19 +48,19 @@ def is_abusive(content: str) -> bool | None:
 
 class DraftItem(BaseModel):
     date: date
-    meal_type: Literal["simple", "breakfast", "lunch", "dinner"]
+    meal_type: Literal["simple", "breakfast", "lunch", "lunch2", "dinner"]
     name: str
 
 
 class DraftNote(BaseModel):
     date: date
-    meal_type: Literal["simple", "breakfast", "lunch", "dinner"]
+    meal_type: Literal["simple", "breakfast", "lunch", "lunch2", "dinner"]
     note: str
 
 
 class _DraftMeal(BaseModel):
     date: date
-    meal_type: Literal["simple", "breakfast", "lunch", "dinner"]
+    meal_type: Literal["simple", "breakfast", "lunch", "lunch2", "dinner"]
     names: list[str]
     note: str | None = None
 
@@ -69,18 +69,27 @@ class _Draft(BaseModel):
     meals: list[_DraftMeal]  # 한 주치는 메뉴가 170개쯤이라 날짜·끼니를 메뉴마다 되풀이하지 않게 묶어서 받는다
 
 
-MEAL_NAMES = {"simple": "간편식", "breakfast": "조식", "lunch": "중식", "dinner": "석식"}
+# lunch2는 백두관의 점심 일품. 백두관은 lunch가 정식이다 (meal_name)
+MEAL_NAMES = {"simple": "간편식", "breakfast": "조식", "lunch": "중식", "lunch2": "중식-일품", "dinner": "석식"}
+
+
+def meal_name(meal_type: str | None, meal_types: list[str] | None = None) -> str:
+    """끼니 이름. 점심이 정식·일품 둘인 식당(lunch2가 있는 백두관)이면 lunch를 '중식-정식'으로 부른다."""
+    if meal_type == "lunch" and meal_types and "lunch2" in meal_types:
+        return "중식-정식"
+    return MEAL_NAMES.get(meal_type, "") if meal_type else ""
 
 
 def parse_menu(source: str | list[tuple[bytes, str]], meal_types: list[str], today: date) -> tuple[list[DraftItem], list[DraftNote]]:
     """메뉴판 사진 여러 장([(내용, 종류)]) 또는 글을 읽어 메뉴와 안내 문구 초안을 만든다. 이 식당에 없는 끼니는 뺀다."""
-    meal_list = ", ".join(f"{m}({MEAL_NAMES[m]})" for m in meal_types)
+    meal_list = ", ".join(f"{m}({meal_name(m, meal_types)})" for m in meal_types)
     simple_rule = " '간편식'이나 'Take out'이 적힌 아침 메뉴는 조식이 아니라 simple이다. 행사 이름이 간편식·조식에 함께 걸려 있으면 둘 다의 note에 적는다." if "simple" in meal_types else ""
+    lunch2_rule = " 점심이 '정식'과 '일품'으로 나뉘어 있으면 정식은 lunch, 일품은 lunch2다." if "lunch2" in meal_types else ""
     system = f"""너는 대학 식당 메뉴판을 읽어 메뉴 목록으로 옮긴다. 오늘은 {today.isoformat()}({"월화수목금토일"[today.weekday()]})이다.
 - 날짜가 적혀 있으면 요일보다 날짜를 따른다. 연도가 없으면 오늘과 가장 가까운 해로 한다.
 - 날짜 없이 요일만 적혀 있으면 오늘이거나 오늘 이후로 가장 가까운 그 요일 날짜로 바꾼다. 지난 날짜로 만들지 않는다 (예: 오늘이 목요일이면 '목'은 오늘, '월'은 다음 주 월요일).
 - 날짜가 아예 없으면 오늘 날짜로 한다.
-- 이 식당의 끼니: {meal_list}. 메뉴판의 아침/점심/저녁, Breakfast/Lunch/Dinner 등은 이 값 중 하나로 맞춘다.{simple_rule}
+- 이 식당의 끼니: {meal_list}. 메뉴판의 아침/점심/저녁, Breakfast/Lunch/Dinner 등은 이 값 중 하나로 맞춘다.{simple_rule}{lunch2_rule}
 - 사진이 여러 장이면 장마다 적힌 날짜·끼니로 나눠 모두 옮긴다. 한 장에 끼니 하나만 있을 수도, 한 주치 표가 있을 수도 있다.
 - 날짜·끼니마다 메뉴 이름을 names에 모은다. 메뉴판에 적힌 순서를 지키고, 가격·칼로리·원산지는 빼고 이름만 적는다.
 - 한 줄에 적힌 메뉴는 '&'나 '*'로 이어져 있어도 나누지 않고 그대로 하나로 적는다. 흔히 보는 메뉴와 달라도 적힌 글자 그대로 옮긴다.
@@ -101,8 +110,9 @@ def parse_menu(source: str | list[tuple[bytes, str]], meal_types: list[str], tod
 CHAT_PROMPT = """너는 제주대학교 학생식당 안내 챗봇이다. 아래 [식당 정보]만 근거로 짧고 친절하게 한국어로 답한다.
 - 식당·메뉴와 관계없는 질문에는 "저는 식당 메뉴와 품절 질문에만 답할 수 있어요."라고만 답한다. 정보에 없는 건 지어내지 않는다.
 - today가 오늘이고 days는 한 주 치 메뉴다. '내일', '금요일'은 today로 날짜를 정하고, 날짜가 없으면 오늘이다. 메뉴가 없으면 아직 안 올라왔다고 한다.
-- simple=간편식, breakfast=조식(둘 다 아침), lunch=점심, dinner=저녁. 시간·가격은 meal_hours 값 그대로 말한다.
+- simple=간편식, breakfast=조식(둘 다 아침), lunch=점심, lunch2=점심 일품(백두관은 lunch가 정식, lunch2가 일품), dinner=저녁. 시간·가격·안내(note)는 meal_hours 값 그대로 말한다.
 - sold_out(품절, substitute는 대체 메뉴), notices(공지), note(수량 한정·미운영 등)는 관련 있으면 함께 알린다.
+- 위치·찾아가는 길·결제 방법·외부인 이용·문의처는 cafeterias의 location, directions, info 값 그대로 말한다.
 - 되묻지 말고 바로 답한다. 추천을 부탁하면 식당·끼니 하나만 고르고, 그 끼니에서 이유가 되는 메뉴 이름 한두 개를 들어 한두 문장으로 답한다. 이유는 이름에 드러난 것(샐러드·쌈·구이·튀김·고추장 등)만 쓰고 맛·재료·영양은 짐작하지 않는다.
 - 먼저 evidence에 답에 쓸 [식당 정보] 값을 하나씩 적힌 글자 그대로 옮긴다 (예: '흑돈불맛고추장구이', '11:00', '천원의아침밥 · 50개 한정'). 아침이면 간편식과 조식 값을 모두 넣는다. reply는 evidence에 있는 값만으로 쓴다.
 - 말풍선에 글자 그대로 보이므로 마크다운(**, #, 표)은 쓰지 않는다.

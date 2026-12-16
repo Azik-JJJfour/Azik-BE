@@ -40,7 +40,7 @@ def init_schema():
 MEAL_HOURS_SQL = """(
     SELECT coalesce(json_agg(json_build_object(
         'meal_type', meal_type, 'weekdays', weekdays,
-        'open', to_char(open_time, 'HH24:MI'), 'close', to_char(close_time, 'HH24:MI'), 'price_label', price_label)
-        ORDER BY array_position(ARRAY['simple', 'breakfast', 'lunch', 'dinner'], meal_type), weekdays), '[]')
+        'open', to_char(open_time, 'HH24:MI'), 'close', to_char(close_time, 'HH24:MI'), 'price_label', price_label, 'note', note)
+        ORDER BY array_position(ARRAY['simple', 'breakfast', 'lunch', 'lunch2', 'dinner'], meal_type), weekdays), '[]')
     FROM meal_hours h WHERE h.cafeteria_id = cafeterias.id
 ) AS meal_hours"""

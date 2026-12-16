@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
 from app import sheets
-from app.ai import MEAL_NAMES
+from app.ai import meal_name
 from app.db import DB
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ MARKS = {"pending": "⏳ 대기", "accepted": "✅ 반영", "held": "⏸️ 보�
 
 def message(f, by: str | None = None) -> str:
     """'[식당 평가] 6호관 · 중식' 머리줄 + 내용 + 상태 줄 (+ 시트 링크)"""
-    where = " · ".join(x for x in (f["cafeteria"], MEAL_NAMES.get(f["meal_type"])) if x)
+    where = " · ".join(x for x in (f["cafeteria"], meal_name(f["meal_type"], f.get("meal_types"))) if x)
     blocked = " 🚫 욕설로 차단됨" if f["status"] == "blocked" and not by else ""
     head = f"**[{'식당 평가' if f['kind'] == 'cafeteria' else '서비스 건의'}]** {where}".rstrip() + blocked
     sheet = os.environ.get("GOOGLE_SHEET_ID")

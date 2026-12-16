@@ -7,7 +7,8 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 - 주소 앞에는 모두 `/api`가 붙는다. 예: `GET /api/menus`
 - 주고받는 데이터는 JSON. 사진을 올릴 때만 `multipart/form-data`
 - 날짜는 `YYYY-MM-DD`, 시각은 ISO 8601(`2026-12-08T13:13:00+09:00`). 모두 한국 시간
-- 끼니 값: `simple`(간편식) · `breakfast`(조식) · `lunch`(중식) · `dinner`(석식)
+- 끼니 값: `simple`(간편식) · `breakfast`(조식) · `lunch`(중식) · `lunch2`(중식-일품) · `dinner`(석식)
+  - `lunch2`는 점심이 정식·일품 둘인 백두관만 쓴다. 백두관의 `lunch`는 정식이라 화면에서 '중식-정식'으로 부른다
 - 에러 응답 모양 (FastAPI 기본):
   ```json
   { "detail": "PIN이 올바르지 않습니다." }
@@ -48,16 +49,21 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
     "close_time": "15:00",
     "open_weekdays": [1, 2, 3, 4, 5],
     "location": "교수회관",
+    "directions": null,
+    "info": ["외부인도 이용할 수 있어요", "키오스크는 카드 결제만 돼요. 현금은 식당에 문의해 주세요"],
     "meal_hours": [
-      { "meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00", "price_label": "8,000원 (잇츠미 조합원 7,000원)" }
+      { "meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00", "price_label": "8,000원 (잇츠미 조합원 7,000원)", "note": null }
     ]
   }
 ]
 ```
 
-- `meal_hours`: 끼니별 운영 시간과 가격. 요일마다 시간이 다르면 같은 끼니가 여러 줄이다 (6호관 점심: 평일 `[1,2,3,4,5]` ~13:30, 주말 `[6,7]` ~13:00). 끼니 순서(간편식 → 조식 → 중식 → 석식)대로 온다
+- `meal_hours`: 끼니별 운영 시간과 가격. 요일마다 시간이 다르면 같은 끼니가 여러 줄이다 (6호관 점심: 평일 `[1,2,3,4,5]` ~13:30, 주말 `[6,7]` ~13:00). 끼니 순서(간편식 → 조식 → 중식 → 중식-일품 → 석식)대로 온다
 - `weekdays`: 1=월 … 7=일. 목록에 없는 요일은 그 끼니를 하지 않는다
 - `price_label`: 화면에 그대로 보여줄 가격 문구. 없으면 `null`
+- `info`: 이용 안내 줄들 (결제 방법, 외부인 이용, 문의처 등). 없으면 `[]`
+- `directions`: 찾아오는 길 ("GS25 편의점 안쪽에 있어요"). 없으면 `null`
+- `note`: 시간 옆에 붙이는 안내 ("식권 14:00 마감", "한정 수량, 다 팔리면 마감"). 없으면 `null`
 - `close_time`은 MCP가 쓰고 있어서 그대로 둔다
 
 ### `GET /api/menus` — 메뉴 · 사진 · 품절 · 긴급공지
@@ -223,7 +229,7 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
   "token": "eyJ...",
   "cafeteria": {
     "id": 2, "name": "6호관", "menu_fixed": false, "meal_types": ["lunch", "dinner"], "close_time": "19:00",
-    "location": "기숙사 6호관 지하 1층", "meal_hours": [ ... ]
+    "location": "학생생활관 6호관 F동 지하 1층", "meal_hours": [ ... ]
   }
 }
 ```

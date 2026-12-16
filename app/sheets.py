@@ -11,7 +11,7 @@ from functools import cache
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
 
-from app.ai import MEAL_NAMES
+from app.ai import meal_name
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +19,7 @@ LABELS = {"pending": "대기", "blocked": "차단", "held": "보류", "accepted"
 STATUSES = {v: k for k, v in LABELS.items()}
 
 # 시트에 적을 한 줄을 만드는 데 필요한 칸
-ROW_SQL = """SELECT f.id, f.created_at, f.kind, c.name AS cafeteria, f.meal_type, f.content, f.source, f.status
+ROW_SQL = """SELECT f.id, f.created_at, f.kind, c.name AS cafeteria, c.meal_types, f.meal_type, f.content, f.source, f.status
              FROM feedbacks f LEFT JOIN cafeterias c ON c.id = f.cafeteria_id"""
 
 
@@ -55,7 +55,7 @@ def append(feedbacks):
         rows = [
             [
                 f["id"], f["created_at"].strftime("%Y-%m-%d %H:%M"), "식당" if f["kind"] == "cafeteria" else "서비스",
-                f["cafeteria"] or "", MEAL_NAMES.get(f["meal_type"], ""), f["content"], f["source"], LABELS[f["status"]],
+                f["cafeteria"] or "", meal_name(f["meal_type"], f.get("meal_types")), f["content"], f["source"], LABELS[f["status"]],
             ]
             for f in feedbacks
         ]

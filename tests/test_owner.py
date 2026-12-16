@@ -67,7 +67,7 @@ def test_login_returns_token_and_cafeteria(ctx):
     caf = r.json()["cafeteria"]
     assert {k: caf[k] for k in ("id", "name", "menu_fixed", "meal_types", "close_time", "location")} == {
         "id": six["id"], "name": "6호관", "menu_fixed": False,
-        "meal_types": ["simple", "breakfast", "lunch", "dinner"], "close_time": "19:00", "location": "기숙사 6호관 지하 1층"}
+        "meal_types": ["simple", "breakfast", "lunch", "dinner"], "close_time": "19:00", "location": "학생생활관 6호관 F동 지하 1층"}
     assert caf["meal_hours"] == c.get("/api/cafeterias").json()[1]["meal_hours"]
 
 
