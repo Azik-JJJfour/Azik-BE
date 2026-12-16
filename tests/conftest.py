@@ -4,6 +4,7 @@ import os
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///azik_test")
 
 from types import SimpleNamespace  # noqa: E402
+from urllib.parse import unquote  # noqa: E402
 
 import pytest  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
@@ -46,28 +47,37 @@ def translator(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def sheet(monkeypatch):
-    """테스트에서는 진짜 구글 시트 대신 sheet.rows(2행부터의 줄 목록)를 쓴다. sheet.down이면 연결 실패."""
-    sheet = SimpleNamespace(rows=[], down=False, params=None)
+    """테스트에서는 진짜 구글 시트 대신 sheet.tabs[탭 이름](2행부터의 줄 목록)을 쓴다. sheet.down이면 연결 실패."""
+    sheet = SimpleNamespace(tabs={tab: [] for tab in sheets.TABS.values()}, down=False, params=None)
 
     def reply(data=None):
         if sheet.down:
             raise ConnectionError("시트 연결 실패")
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: data)
 
+    def where(url):
+        """"fake/'학생의견'!A2:H" (주소용으로 바꾼 글자) → ("학생의견", "A2:H"). 없는 탭이면 구글처럼 실패"""
+        tab, cells = unquote(url.split("/", 1)[1].removesuffix(":append")).split("!", 1)
+        if tab.strip("'") not in sheet.tabs:
+            raise ValueError(f"없는 탭: {tab}")
+        return sheet.tabs[tab.strip("'")], cells
+
     def get(url, timeout):
-        return reply({"values": [list(map(str, r)) for r in sheet.rows]})
+        rows, _ = where(url)
+        return reply({"values": [list(map(str, r)) for r in rows]})
 
     def post(url, params, json, timeout):
         r = reply()
+        rows, _ = where(url)
         sheet.params = params
-        sheet.rows += json["values"]
+        rows += json["values"]
         return r
 
     def put(url, params, json, timeout):
-        # "fake/H3" → 3행(시트 줄 목록의 두 번째)의 H칸
+        # 'H3' → 3행(줄 목록의 두 번째)의 H칸
         r = reply()
-        row = sheet.rows[int(url.rsplit("/H", 1)[1]) - 2]
-        row[7:] = json["values"][0]
+        rows, cells = where(url)
+        rows[int(cells[1:]) - 2][7:] = json["values"][0]
         return r
 
     monkeypatch.setattr(sheets, "_session", lambda: (SimpleNamespace(get=get, post=post, put=put), "fake"))
