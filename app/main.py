@@ -23,6 +23,7 @@ MealType = Literal["simple", "breakfast", "lunch", "lunch2", "dinner"]
 @asynccontextmanager
 async def lifespan(app):
     init_schema()
+    i18n.save_official()  # 교수회관 메뉴판의 공식 영·중·일 이름
     yield
 
 
@@ -167,7 +168,7 @@ def _add_translations(db, lang, days, items, sold_outs, notices, notes, tasks):
                 m["note_tr"] = tr.name(m["note"])
                 m["notices"] = [n | {"content_tr": tr.name(n["content"])} for n in m["notices"]]
                 for i in m["items"]:
-                    i |= {"name_tr": tr.name(i["name"]), "description": tr.description(i["name"]),
+                    i |= {"name_tr": tr.name(i["name"]), "name_roman": tr.roman(i["name"]), "description": tr.description(i["name"]),
                           "corner_tr": tr.name(i["corner"])}
                     if i["sold_out"]:
                         i["sold_out"] = i["sold_out"] | {"substitute_tr": tr.name(i["sold_out"]["substitute"])}
@@ -253,10 +254,11 @@ def _is_human(token: str | None) -> bool:
 class Chat(BaseModel):
     message: str = Field(min_length=1, max_length=500)
     turnstile_token: str | None = Field(None, max_length=2048)  # 봇 확인을 통과한 화면이 받아 오는 통과증
+    lang: i18n.Lang | None = None  # 학생이 고른 화면 언어. 주면 그 언어로 답한다
 
 
 @app.post("/api/chat")
-def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
+def chat(body: Chat, tasks: BackgroundTasks, x_client_id: UUID = Header(), db=DB):
     # 브라우저 번호는 바꿔 보낼 수 있어서 전체 한도도 같이 본다
     total = db.execute("SELECT coalesce(sum(count), 0) AS n FROM chat_usage WHERE date = %s", (today(),)).fetchone()["n"]
     if total >= CHAT_TOTAL_PER_DAY:
@@ -285,9 +287,11 @@ def chat(body: Chat, x_client_id: UUID = Header(), db=DB):
         return JSONResponse({"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}, status_code=429)
     db.execute("INSERT INTO chat_log DEFAULT VALUES")
     start = today()
-    menus = get_menus(tasks=None, day=None, start=start, end=start + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None, db=db)
+    # 다른 언어로 물으면 메뉴·안내 번역(*_tr, description)도 같이 넘겨 그 이름으로 답하게 한다
+    menus = get_menus(tasks=tasks, day=None, start=start, end=start + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None,
+                      lang=body.lang, db=db)
     days = [{**d, "weekday": "월화수목금토일"[date.fromisoformat(str(d["date"])).weekday()]} for d in menus["days"]]
-    context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(tasks=None, db=db), "days": days}),
+    context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(tasks=tasks, lang=body.lang, db=db), "days": days}),
                          ensure_ascii=False, default=str)
     # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수와 기록도 되돌려진다
-    return {"reply": ai.chat(body.message, context), "remaining": CHAT_PER_DAY - used["count"]}
+    return {"reply": ai.chat(body.message, context, body.lang), "remaining": CHAT_PER_DAY - used["count"]}

@@ -37,7 +37,8 @@ def translator(monkeypatch):
             raise HTTPException(503, "AI가 잠시 응답하지 않아요.")
         desc = (lambda lang, t: f"{lang} desc:{t}") if kind == "menu" else (lambda lang, t: None)
         return [ai_module.Translation(ko=t, en=f"en:{t}", zh=f"zh:{t}", ja=f"ja:{t}",
-                                      desc_en=desc("en", t), desc_zh=desc("zh", t), desc_ja=desc("ja", t)) for t in texts]
+                                      desc_en=desc("en", t), desc_zh=desc("zh", t), desc_ja=desc("ja", t),
+                                      roman=f"roman:{t}" if kind == "menu" else None) for t in texts]
 
     monkeypatch.setattr(ai_module, "translate", fake_translate)
     return tr

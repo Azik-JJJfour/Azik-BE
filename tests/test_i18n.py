@@ -5,7 +5,7 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///
 import pytest
 from fastapi.testclient import TestClient
 
-from app import ai as ai_module
+from app import ai as ai_module, i18n
 from app.db import connect, init_schema, today
 from app.main import app
 from app.seed import seed
@@ -43,8 +43,8 @@ def test_saved_menus_are_translated_with_description(ctx, translator):
     c, cafs = ctx
     save(c, cafs["6호관"], ["제육볶음", "백미밥"], note="50개 한정")
     meal = six_lunch(c, "en")
-    assert [(i["name"], i["name_tr"], i["description"]) for i in meal["items"]] == [
-        ("제육볶음", "en:제육볶음", "en desc:제육볶음"), ("백미밥", "en:백미밥", "en desc:백미밥")]
+    assert [(i["name"], i["name_tr"], i["name_roman"], i["description"]) for i in meal["items"]] == [
+        ("제육볶음", "en:제육볶음", "roman:제육볶음", "en desc:제육볶음"), ("백미밥", "en:백미밥", "roman:백미밥", "en desc:백미밥")]
     assert meal["note"] == "50개 한정" and meal["note_tr"] == "en:50개 한정"
     assert six_lunch(c, "ja")["items"][0]["name_tr"] == "ja:제육볶음"
     # 안내 글은 설명 없이 이름만 번역한다
@@ -111,3 +111,49 @@ def test_cafeteria_info_translated(ctx):
 def test_unknown_lang_rejected(ctx):
     c, _ = ctx
     assert c.get("/api/menus", params={"lang": "fr"}).status_code == 422
+
+
+def test_faculty_menu_uses_official_names(ctx, translator):
+    c, _ = ctx
+    faculty = next(x for x in c.get("/api/menus", params={"lang": "en"}).json()["days"][0]["cafeterias"] if x["name"] == "교수회관")
+    items = {i["name"]: i for m in faculty["meals"] for i in m["items"]}
+    if not items:  # 주말이면 고정 메뉴가 안 나온다
+        return
+    assert items["돌담아래순두부"]["name_tr"] == "Soft Tofu Stew"
+    assert items["돌담아래순두부"]["name_roman"] == "Doldam Arae Sundubu"
+    assert items["들기름비빔국수"]["description"].endswith("No pork.")
+    asked = [t for texts, _ in translator.calls for t in texts]
+    assert "돌담아래순두부" not in asked  # 메뉴판 이름이 있어서 AI에 묻지 않는다
+
+
+def test_official_names_win_over_earlier_ai_translation(ctx):
+    with connect() as db:
+        db.execute("UPDATE translations SET en = 'AI guess' WHERE ko = '제주도새기국밥'")
+    i18n.save_official()
+    with connect() as db:
+        row = db.execute("SELECT en, ja FROM translations WHERE ko = '제주도새기국밥'").fetchone()
+    assert row == {"en": "Jeju Pork Soup with Rice", "ja": "チェジュ豚肉クッパ"}
+
+
+def test_chat_answers_in_chosen_language(ctx, ai):
+    c, _ = ctx
+    me = {"X-Client-Id": "11111111-2222-4333-8444-555555555555"}
+    ai.answer = ai_module._ChatAnswer(evidence=[], reply="Spicy Pork (제육볶음) at Dorm 6.")
+    r = c.post("/api/chat", json={"message": "What's for lunch?", "lang": "en"}, headers=me)
+    assert r.json()["reply"] == "Spicy Pork (제육볶음) at Dorm 6."
+    prompt = ai.calls[-1][1]
+    assert "영어(English)로 답한다" in prompt and "name_tr" in prompt and "en:제육볶음" in prompt  # 번역 이름을 함께 넘긴다
+    c.post("/api/chat", json={"message": "점심 뭐야?"}, headers=me)
+    assert "한국어로 답한다" in ai.calls[-1][1] and "en:제육볶음" not in ai.calls[-1][1]
+    assert c.post("/api/chat", json={"message": "hi", "lang": "fr"}, headers=me).status_code == 422
+
+
+def test_menu_translated_before_roman_column_gets_roman(ctx, translator):
+    """로마자 칸이 생기기 전에 번역한 메뉴는 이름은 그대로 두고 로마자만 채운다"""
+    c, _ = ctx
+    with connect() as db:
+        db.execute("UPDATE translations SET roman = NULL, en = 'Fixed by hand' WHERE ko = '백미밥'")
+    six_lunch(c, "en")  # 볼 때 로마자가 비었으면 다시 맡긴다
+    with connect() as db:
+        row = db.execute("SELECT en, roman FROM translations WHERE ko = '백미밥'").fetchone()
+    assert row == {"en": "Fixed by hand", "roman": "roman:백미밥"}
