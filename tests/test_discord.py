@@ -12,15 +12,27 @@ def feedback(**k):
             "meal_type": "lunch", "content": "국이 짜요 @everyone", "source": "web", "status": "pending"} | k
 
 
-def test_message():
-    assert discord.message(feedback()).startswith("**[식당 평가]** 6호관 · 중식\n국이 짜요")
-    assert "상태: ⏳ 대기" in discord.message(feedback())
-    assert discord.message(feedback(kind="service", cafeteria=None, meal_type=None)).startswith("**[서비스 건의]**\n")
-    assert "차단됨" in discord.message(feedback(status="blocked")).split("\n")[0]
-    # 버튼으로 처리하면 상태 줄에 누가 바꿨는지 남는다
-    assert "상태: ✅ 반영 · 이슬" in discord.message(feedback(status="accepted"), "이슬")
-    long = discord.message(feedback(content="가" * 5000))
-    assert len(long) <= discord.LIMIT and "…" in long
+RATING = "[간편식 메뉴 평가]\n닭가슴살소세지: 좋아요\n도나쓰: 아쉬워요, 짜요, 기타: 식었어요\n먹고 싶은 메뉴: 치킨덮밥\n한 줄 의견: 맛있어요 @everyone"
+
+
+def test_embed_rating(monkeypatch):
+    monkeypatch.setenv("GOOGLE_SHEET_ID", "sheet123")
+    card = discord.embed(feedback(content=RATING, meal_type="simple", cafeteria="1호관"))
+    assert card["title"] == "1호관 · 간편식 평가"
+    assert card["url"] == "https://docs.google.com/spreadsheets/d/sheet123"  # 긴 링크 대신 제목을 누르면 시트
+    assert card["description"] == "👍 닭가슴살소세지\n👎 도나쓰 — 짜요, 기타: 식었어요"
+    assert [(x["name"], x["value"]) for x in card["fields"]] == [
+        ("먹고 싶은 메뉴", "치킨덮밥"), ("한 줄 의견", "맛있어요 @everyone"), ("상태", "⏳ 대기")]
+    assert card["color"] == discord.COLORS["pending"] and card["footer"]["text"] == "#7 · web"
+
+
+def test_embed_service_and_status():
+    card = discord.embed(feedback(kind="service", cafeteria=None, meal_type=None, content="다크모드: 주세요"))
+    assert card["title"] == "서비스 건의" and card["description"] == "다크모드: 주세요"  # 건의는 글 그대로
+    assert discord.embed(feedback(status="blocked"))["fields"][-1]["value"] == "🚫 차단 (욕설로 자동 차단)"
+    done = discord.embed(feedback(status="accepted"), "이슬")  # 버튼으로 처리하면 누가 바꿨는지 남는다
+    assert done["fields"][-1]["value"] == "✅ 반영 · 이슬" and done["color"] == discord.COLORS["accepted"]
+    assert len(discord.embed(feedback(content="가" * 5000))["description"]) <= 4000
 
 
 def test_buttons():
@@ -41,7 +53,7 @@ def test_notify(monkeypatch):
     monkeypatch.setenv("DISCORD_FEEDBACK_URL", "https://discord.test/hook")
     discord.notify(feedback())
     body = json.loads(sent[-1].data)
-    assert sent[-1].full_url == "https://discord.test/hook" and "components" not in body
+    assert sent[-1].full_url == "https://discord.test/hook" and "components" not in body and body["embeds"]
     assert body["allowed_mentions"] == {"parse": []}  # @everyone 이 있어도 아무도 부르지 않는다
 
     # 봇 설정이 있으면 봇이 버튼을 달아 보낸다

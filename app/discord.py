@@ -9,6 +9,7 @@
 import json
 import logging
 import os
+import re
 import urllib.request
 
 from cryptography.exceptions import InvalidSignature
@@ -22,7 +23,6 @@ from app.db import DB
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-LIMIT = 2000  # 디스코드 메시지 한 개의 최대 글자 수
 API = "https://discord.com/api/v10"
 # 디스코드 API는 봇 요청에 이 모양의 User-Agent 를 요구한다
 AGENT = "DiscordBot (https://github.com/Azik-JJJfour/Azik-BE, 1.0)"
@@ -65,7 +65,7 @@ def notify(f):
     if not f:
         return
     # 학생 글에 @everyone, @사람 이름이 있어도 아무도 부르지 않는다
-    payload = {"content": message(f), "allowed_mentions": {"parse": []}}
+    payload = {"embeds": [embed(f)], "allowed_mentions": {"parse": []}}
     token, channel, hook = (os.environ.get(k) for k in ("DISCORD_BOT_TOKEN", "DISCORD_CHANNEL_ID", "DISCORD_FEEDBACK_URL"))
     try:
         if token and channel:
@@ -109,4 +109,5 @@ async def interactions(request: Request, tasks: BackgroundTasks, db=DB):
     user = (data.get("member") or {}).get("user") or data.get("user") or {}
     by = user.get("global_name") or user.get("username") or "누군가"
     # 7: 버튼이 달린 그 메시지를 고친다
-    return {"type": 7, "data": {"content": message(f, by), "components": buttons(f), "allowed_mentions": {"parse": []}}}
+    # content 는 비운다 (카드 이전의 글자 알림도 카드로 바뀐다)
+    return {"type": 7, "data": {"content": "", "embeds": [embed(f, by)], "components": buttons(f), "allowed_mentions": {"parse": []}}}
