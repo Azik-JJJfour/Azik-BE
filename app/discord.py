@@ -32,20 +32,45 @@ BUTTONS = [("accepted", "반영", 3), ("held", "보류", 2), ("blocked", "차단
 MARKS = {"pending": "⏳ 대기", "accepted": "✅ 반영", "held": "⏸️ 보류", "blocked": "🚫 차단"}
 
 
-def message(f, by: str | None = None) -> str:
-    """'[식당 평가] 6호관 · 중식' 머리줄 + 내용 + 상태 줄 (+ 시트 링크)"""
+COLORS = {"pending": 0xF5A623, "accepted": 0x2EA043, "held": 0x8B949E, "blocked": 0xDA3633}  # 카드 왼쪽 띠 색
+# 식당 평가 글의 한 줄: '메뉴 이름: 좋아요' / '메뉴 이름: 아쉬워요, 짜요, 기타: 너무 식음'
+VOTE = re.compile(r"^(.+?): (좋아요|아쉬워요)(?:, (.+))?$")
+EXTRA = ("먹고 싶은 메뉴", "한 줄 의견")
+
+
+def _cut(text: str, n: int) -> str:
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def embed(f, by: str | None = None) -> dict:
+    """의견 한 건을 디스코드 카드(embed)로: 제목(시트 링크) · 메뉴별 👍/👎 · 먹고 싶은 메뉴 · 한 줄 의견 · 상태"""
     where = " · ".join(x for x in (f["cafeteria"], meal_name(f["meal_type"], f.get("meal_types"))) if x)
-    blocked = " 🚫 욕설로 차단됨" if f["status"] == "blocked" and not by else ""
-    head = f"**[{'식당 평가' if f['kind'] == 'cafeteria' else '서비스 건의'}]** {where}".rstrip() + blocked
-    sheet = os.environ.get("GOOGLE_SHEET_ID")
-    foot = f"\n상태: {MARKS[f['status']]}" + (f" · {by}" if by else "")
-    if sheet:
-        foot += f"\n시트에서 보기: <https://docs.google.com/spreadsheets/d/{sheet}>"
-    body = f["content"]
-    room = LIMIT - len(head) - len(foot) - 2
-    if len(body) > room:
-        body = body[: room - 1] + "…"
-    return f"{head}\n{body}{foot}"
+    title = f"{where} 평가" if f["kind"] == "cafeteria" and where else "서비스 건의"
+    lines, fields = [], []
+    for line in f["content"].splitlines():
+        key = next((k for k in EXTRA if line.startswith(f"{k}: ")), None)
+        vote = VOTE.match(line) if f["kind"] == "cafeteria" else None
+        if key:
+            fields.append({"name": key, "value": _cut(line[len(key) + 2:], 1000), "inline": False})
+        elif f["kind"] == "cafeteria" and line.startswith("[") and line.endswith("메뉴 평가]"):
+            continue  # 제목에 이미 있다
+        elif vote:
+            name, verdict, why = vote.groups()
+            lines.append(f"👍 {name}" if verdict == "좋아요" else f"👎 {name}" + (f" — {why}" if why else ""))
+        else:
+            lines.append(line)
+    status = MARKS[f["status"]] + (f" · {by}" if by else " (욕설로 자동 차단)" if f["status"] == "blocked" else "")
+    card = {
+        "title": title,
+        "description": _cut("\n".join(lines), 4000) or "(내용 없음)",
+        "color": COLORS[f["status"]],
+        "fields": [*fields, {"name": "상태", "value": status, "inline": False}],
+        "footer": {"text": f"#{f['id']} · {f['source']}"},
+        "timestamp": f["created_at"].isoformat(),
+    }
+    if sheet := os.environ.get("GOOGLE_SHEET_ID"):
+        card["url"] = f"https://docs.google.com/spreadsheets/d/{sheet}"  # 제목을 누르면 시트가 열린다
+    return card
 
 
 def buttons(f):
