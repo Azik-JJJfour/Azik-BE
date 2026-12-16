@@ -151,10 +151,10 @@ def test_chat_answers_in_chosen_language(ctx, ai):
     prompt = ai.calls[-1][1]
     assert "질문을 쓴 언어로" in prompt and "Dorm 1 (1호관)" in prompt and "en:제육볶음" in prompt  # 영어 이름을 앞에
 
+    assert c.post("/api/chat", json={"message": "hi", "lang": "fr"}, headers=me).status_code == 422
 
 def test_guess_lang():
     assert [i18n.guess_lang(x) for x in ["점심 뭐야", "lunch?", "午饭吃什么", "お昼は何？", "1 2 3"]] == ["ko", "en", "zh", "ja", None]
-    assert c.post("/api/chat", json={"message": "hi", "lang": "fr"}, headers=me).status_code == 422
 
 
 def test_menu_translated_before_roman_column_gets_roman(ctx, translator):
