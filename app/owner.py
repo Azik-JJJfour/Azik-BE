@@ -9,11 +9,11 @@ from typing import Annotated
 
 import bcrypt
 import boto3
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
-from app import ai, photos, sheets
+from app import ai, i18n, photos, sheets
 from app.db import DB, MEAL_HOURS_SQL, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
@@ -131,8 +131,9 @@ class SoldOut(BaseModel):
 
 
 @router.put("/sold-outs/{menu_item_id}")
-def set_sold_out(menu_item_id: int, body: SoldOut, cafeteria=Depends(current_cafeteria), db=DB):
+def set_sold_out(menu_item_id: int, body: SoldOut, tasks: BackgroundTasks, cafeteria=Depends(current_cafeteria), db=DB):
     item = _my_item(db, cafeteria, menu_item_id)
+    tasks.add_task(i18n.ensure, [body.substitute], "menu")  # 대체 메뉴도 메뉴처럼 번역해 둔다
     if item["date"] not in (None, today()):
         raise HTTPException(400, "오늘 메뉴만 품절로 바꿀 수 있습니다.")
     return db.execute(
@@ -156,10 +157,11 @@ class Notice(BaseModel):
 
 
 @router.post("/notices", status_code=201)
-def post_notice(body: Notice, cafeteria=Depends(current_cafeteria), db=DB):
+def post_notice(body: Notice, tasks: BackgroundTasks, cafeteria=Depends(current_cafeteria), db=DB):
     """품절과 상관없는 긴급공지를 오늘 날짜로 올린다. 날짜별로 적어서 다음 날이면 저절로 안 보인다."""
     if body.meal_type not in cafeteria["meal_types"]:
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {body.meal_type}")
+    tasks.add_task(i18n.ensure, [body.content], "text")
     return db.execute(
         """INSERT INTO notices (cafeteria_id, date, meal_type, content) VALUES (%s, %s, %s, %s)
            RETURNING id, meal_type, created_at AS at, content""",
@@ -193,7 +195,7 @@ class Menus(BaseModel):
 
 
 @router.put("/menus")
-def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=DB):
+def save_menus(body: Menus, tasks: BackgroundTasks, cafeteria=Depends(current_cafeteria), db=DB):
     if cafeteria["menu_fixed"]:
         raise HTTPException(403, "고정 메뉴 식당은 메뉴를 등록하지 않습니다.")
     notes = body.notes or []
@@ -214,6 +216,9 @@ def save_menus(body: Menus, cafeteria=Depends(current_cafeteria), db=DB):
                 """INSERT INTO meal_notes (cafeteria_id, date, meal_type, note) VALUES (%s, %s, %s, %s)
                    ON CONFLICT (cafeteria_id, date, meal_type) DO UPDATE SET note = EXCLUDED.note""",
                 (cafeteria["id"], n.date, n.meal_type, n.note))
+    # 사장님이 고치거나 직접 쓴 메뉴만 새로 번역된다 (메뉴판에서 읽은 그대로면 읽을 때 이미 번역을 걸어 두었다)
+    tasks.add_task(i18n.ensure, [i.name for i in body.items], "menu")
+    tasks.add_task(i18n.ensure, [n.note for n in notes], "text")
     return {"dates": dates}
 
 
@@ -234,8 +239,8 @@ MAX_PARSE_IMAGES = 10  # 1호관은 끼니마다 사진 한 장이라 한 주치
 
 
 @router.post("/menus/parse")
-def parse_menus(image: list[UploadFile] | None = File(None), text: str | None = Form(None, max_length=5000),
-                cafeteria=Depends(current_cafeteria)):
+def parse_menus(tasks: BackgroundTasks, image: list[UploadFile] | None = File(None),
+                text: str | None = Form(None, max_length=5000), cafeteria=Depends(current_cafeteria)):
     """메뉴판 사진(여러 장 가능)이나 글을 읽어 메뉴 초안만 돌려준다. 저장은 PUT /menus로."""
     if cafeteria["menu_fixed"]:
         raise HTTPException(403, "고정 메뉴 식당은 메뉴를 등록하지 않습니다.")
@@ -249,6 +254,9 @@ def parse_menus(image: list[UploadFile] | None = File(None), text: str | None = 
     else:
         source = text
     items, notes = ai.parse_menu(source, cafeteria["meal_types"], today())
+    # 사장님이 초안을 확인하는 동안 번역을 미리 해 둔다
+    tasks.add_task(i18n.ensure, [i.name for i in items], "menu")
+    tasks.add_task(i18n.ensure, [n.note for n in notes], "text")
     return {"items": items, "notes": notes}
 
 
