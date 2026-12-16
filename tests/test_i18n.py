@@ -160,3 +160,21 @@ def test_menu_translated_before_roman_column_gets_roman(ctx, translator):
     with connect() as db:
         row = db.execute("SELECT en, roman FROM translations WHERE ko = '백미밥'").fetchone()
     assert row == {"en": "Fixed by hand", "roman": "roman:백미밥"}
+
+
+def test_description_from_old_rule_is_hidden_and_rewritten(ctx, translator):
+    """설명 규칙이 바뀌면 예전 설명은 숨기고, 학생이 볼 때 설명만 다시 쓴다 (이름은 그대로)"""
+    c, _ = ctx
+    with connect() as db:
+        db.execute("UPDATE translations SET desc_v = 1, desc_en = 'Salad with a tangy house dressing.', en = 'Fixed by hand' "
+                   "WHERE ko = '백미밥'")
+    rice = next(i for i in six_lunch(c, "en")["items"] if i["name"] == "백미밥")
+    assert rice["name_tr"] == "Fixed by hand" and rice["description"] is None  # 예전 설명은 안 보인다
+    with connect() as db:
+        row = db.execute("SELECT en, desc_en, desc_v FROM translations WHERE ko = '백미밥'").fetchone()
+    assert row == {"en": "Fixed by hand", "desc_en": "en desc:백미밥", "desc_v": i18n.DESC_V}
+
+
+def test_translate_prompt_keeps_description_to_the_name():
+    rule = ai_module.TRANSLATE_PROMPT["menu"]
+    assert "이름에 적힌 것만" in rule and "house dressing" in rule

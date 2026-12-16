@@ -144,3 +144,6 @@ CREATE TABLE IF NOT EXISTS translations (
 
 -- 메뉴 이름을 한국어 소리대로 로마자로 적은 것 (김말이 → Gimmari). 식당에서 한국어로 말할 때 쓴다
 ALTER TABLE translations ADD COLUMN IF NOT EXISTS roman text;
+
+-- 메뉴 설명을 쓴 규칙의 버전 (app/i18n.py DESC_V). 규칙이 바뀌면 예전 설명을 다시 쓴다
+ALTER TABLE translations ADD COLUMN IF NOT EXISTS desc_v smallint NOT NULL DEFAULT 1;

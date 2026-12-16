@@ -144,11 +144,11 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 | 식당 | `name_tr` (메뉴 응답·식당 목록), `location_tr`, `directions_tr`, `info_tr`(목록, 식당 목록만) |
 | `meal_hours[]` (식당 목록) | `price_label_tr`, `note_tr` |
 | 끼니 | `note_tr`, `notices[].content_tr` |
-| 메뉴 | `name_tr`, `name_roman`(한국어 소리대로 로마자, 김말이 → Gimmari), `description`(어떤 음식인지 한 문장), `corner_tr`, `sold_out.substitute_tr` |
+| 메뉴 | `name_tr`, `name_roman`(한국어 소리대로 로마자, 김말이 → Gimmari), `description`(메뉴 이름에 적힌 것만 풀어 쓴 한 문장. 이름에 없는 재료·소스·맛은 넣지 않는다), `corner_tr`, `sold_out.substitute_tr` |
 
 ```json
 { "id": 812, "name": "제육볶음", "name_tr": "Spicy Stir-fried Pork", "name_roman": "Jeyuk Bokkeum",
-  "description": "Thin pork slices stir-fried in a sweet and spicy red pepper sauce.", "corner": null, "corner_tr": null, ... }
+  "description": "Stir-fried pork.", "corner": null, "corner_tr": null, ... }
 ```
 
 - 번역은 AI가 글이 생길 때(메뉴판 읽기 직후, 메뉴 저장, 공지·품절 올리기) 뒤에서 미리 해 두고, 같은 글은 다시 번역하지 않는다 (`translations` 표)

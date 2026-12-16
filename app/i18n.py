@@ -24,46 +24,44 @@ _pending: set[str] = set()
 
 
 # 교수회관 고정 메뉴는 식당 메뉴판에 공식 영어·중국어·일본어 이름이 있어 AI 번역 대신 그대로 쓴다.
-# 설명은 메뉴판의 로마자 이름과 사진·표시(고추 = 매움, 돼지고기 없음)로 썼다.
+# 설명은 이름에 적힌 것과 메뉴판 표시(고추 = 매움, 돼지고기 없음)만 썼다. 사진으로 짐작한 고명은 넣지 않는다.
 # ko: (en, zh, ja, desc_en, desc_zh, desc_ja, roman). roman은 메뉴판에 적힌 로마자 이름
 OFFICIAL: dict[str, tuple[str, str, str, str, str, str, str]] = {
     "돌담아래순두부": (
         "Soft Tofu Stew", "石墙下软豆腐汤", "石垣の下のスンドゥブ",
-        "Spicy soft tofu stew topped with an egg.",
-        "辣味嫩豆腐汤，上面加一个鸡蛋。", "卵をのせたピリ辛のスンドゥブチゲ。",
+        "Spicy soft tofu stew.", "辣味嫩豆腐汤。", "ピリ辛のスンドゥブチゲ。",
         "Doldam Arae Sundubu",
     ),
     "제주도새기국밥": (
         "Jeju Pork Soup with Rice", "济州猪肉汤饭", "チェジュ豚肉クッパ",
-        "Rice in a rich pork broth topped with chives.",
-        "浓郁猪肉汤泡饭，配韭菜。", "ニラをのせた濃厚な豚スープのクッパ。",
+        "Pork soup with rice.", "猪肉汤饭。", "豚肉スープのクッパ。",
         "Jeju Dosaegi Gukbap",
     ),
     "장인떡만둣국(고기)": (
         "Artisan Rice Cake and Meat Dumpling Soup", "匠人年糕饺子汤（肉）", "職人のトックマンドゥクク（肉）",
-        "Rice cake and meat dumpling soup with egg and seaweed.",
-        "年糕肉馅饺子汤，配鸡蛋丝和海苔。", "餅と肉マンドゥのスープ。錦糸卵と海苔のせ。",
+        "Soup with rice cakes and meat dumplings.", "年糕肉馅饺子汤。", "餅と肉マンドゥのスープ。",
         "Jangin Tteok-mandutguk (Gogi)",
     ),
     "장인떡만둣국(김치)": (
         "Artisan Rice Cake and Kimchi Dumpling Soup", "匠人年糕饺子汤（泡菜）", "職人のトックマンドゥクク（キムチ）",
-        "Spicy rice cake and kimchi dumpling soup.",
-        "辣味年糕泡菜饺子汤。", "餅とキムチマンドゥのピリ辛スープ。",
+        "Spicy soup with rice cakes and kimchi dumplings.", "辣味年糕泡菜饺子汤。", "餅とキムチマンドゥのピリ辛スープ。",
         "Jangin Tteok-mandutguk (Kimchi)",
     ),
     "제주돔베고기국수": (
         "Jeju Pork Noodle Soup", "济州白切肉面", "チェジュドムベ肉(ゆで豚)そうめん",
-        "Noodles in pork broth topped with sliced boiled pork.",
-        "猪肉汤面，上面铺白切猪肉片。", "豚スープの麺に、ゆで豚のスライスをのせて。",
+        "Noodles with sliced boiled pork.", "白切猪肉面。", "ゆで豚のスライスをのせた麺。",
         "Jeju Dombegogi Guksu",
     ),
     "들기름비빔국수": (
         "Noodles with Perilla Oil", "苏子油拌面", "えごま油ビビン麺",
-        "Noodles tossed in perilla oil with egg and seaweed. No pork.",
-        "用苏子油拌的面条，配鸡蛋和海苔，不含猪肉。", "えごま油で和えた麺。卵と海苔のせ、豚肉不使用。",
+        "Noodles mixed with perilla oil. No pork.", "苏子油拌面，不含猪肉。", "えごま油で和えた麺。豚肉不使用。",
         "Deulgireum Bibimguksu",
     ),
 }
+
+# 메뉴 설명 규칙의 버전. 규칙(ai.TRANSLATE_PROMPT의 설명)을 바꾸면 올린다.
+# 예전 규칙으로 쓴 설명은 보여 주지 않고, 학생이 볼 때 설명만 다시 쓴다 (이름·로마자는 그대로)
+DESC_V = 2
 
 
 def save_official() -> None:
@@ -71,11 +69,12 @@ def save_official() -> None:
     with connect() as db:
         for ko, (en, zh, ja, d_en, d_zh, d_ja, roman) in OFFICIAL.items():
             db.execute(
-                """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman)
-                   VALUES (%s, 'menu', %s, %s, %s, %s, %s, %s, %s)
+                """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman, desc_v)
+                   VALUES (%s, 'menu', %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (ko) DO UPDATE SET kind = 'menu', en = EXCLUDED.en, zh = EXCLUDED.zh, ja = EXCLUDED.ja,
-                     desc_en = EXCLUDED.desc_en, desc_zh = EXCLUDED.desc_zh, desc_ja = EXCLUDED.desc_ja, roman = EXCLUDED.roman""",
-                (ko, en, zh, ja, d_en, d_zh, d_ja, roman),
+                     desc_en = EXCLUDED.desc_en, desc_zh = EXCLUDED.desc_zh, desc_ja = EXCLUDED.desc_ja,
+                     roman = EXCLUDED.roman, desc_v = EXCLUDED.desc_v""",
+                (ko, en, zh, ja, d_en, d_zh, d_ja, roman, DESC_V),
             )
 
 
@@ -89,9 +88,13 @@ def ensure(texts: Iterable[str | None], kind: Kind) -> None:
     if not wanted:
         return
     with connect() as db:
-        # 메뉴는 로마자까지 있어야 다 된 것이다 (로마자 칸이 생기기 전에 번역한 메뉴는 로마자만 채운다)
-        done = "ko = ANY(%s)" + (" AND roman IS NOT NULL" if kind == "menu" else "")
-        have = {r["ko"] for r in db.execute(f"SELECT ko FROM translations WHERE {done}", (list(wanted),))}
+        # 메뉴는 로마자와 지금 규칙의 설명까지 있어야 다 된 것이다 (모자란 것만 다시 채운다)
+        if kind == "menu":
+            rows = db.execute("SELECT ko FROM translations WHERE ko = ANY(%s) AND roman IS NOT NULL AND desc_v >= %s",
+                              (list(wanted), DESC_V))
+        else:
+            rows = db.execute("SELECT ko FROM translations WHERE ko = ANY(%s)", (list(wanted),))
+        have = {r["ko"] for r in rows}
     todo = sorted(wanted - have)
     _pending.update(todo)
     try:
@@ -106,12 +109,15 @@ def ensure(texts: Iterable[str | None], kind: Kind) -> None:
             with connect() as db:
                 for t in rows:
                     db.execute(
-                        # 이미 있는 줄은 고친 번역일 수 있어서 그대로 두고, 비어 있는 로마자만 채운다
-                        """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                           ON CONFLICT (ko) DO UPDATE SET roman = EXCLUDED.roman WHERE translations.roman IS NULL""",
+                        # 이미 있는 줄은 고친 번역일 수 있어서 이름은 그대로 두고, 비어 있는 로마자와 예전 규칙의 설명만 채운다
+                        """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman, desc_v)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                           ON CONFLICT (ko) DO UPDATE SET roman = COALESCE(translations.roman, EXCLUDED.roman),
+                             desc_en = EXCLUDED.desc_en, desc_zh = EXCLUDED.desc_zh, desc_ja = EXCLUDED.desc_ja,
+                             desc_v = EXCLUDED.desc_v
+                           WHERE EXCLUDED.kind = 'menu' AND (translations.roman IS NULL OR translations.desc_v < EXCLUDED.desc_v)""",
                         (t.ko, kind, t.en, t.zh, t.ja,
-                         *((t.desc_en, t.desc_zh, t.desc_ja, t.roman) if kind == "menu" else (None, None, None, None))),
+                         *((t.desc_en, t.desc_zh, t.desc_ja, t.roman, DESC_V) if kind == "menu" else (None, None, None, None, 1))),
                     )
     finally:
         _pending.difference_update(todo)
@@ -125,7 +131,7 @@ class Lookup:
         self.lang = lang
         self.texts = {kind: _clean(ts) for kind, ts in texts.items()}
         every = set().union(*self.texts.values())
-        rows = db.execute(f"SELECT ko, {lang} AS name, desc_{lang} AS description, roman FROM translations WHERE ko = ANY(%s)",
+        rows = db.execute(f"SELECT ko, {lang} AS name, desc_{lang} AS description, roman, desc_v FROM translations WHERE ko = ANY(%s)",
                           (list(every),)).fetchall()
         self.found = {r["ko"]: r for r in rows}
 
@@ -135,17 +141,21 @@ class Lookup:
 
     def description(self, ko: str | None) -> str | None:
         r = self.found.get(ko.strip()) if ko else None
-        return r["description"] if r else None
+        return r["description"] if r and r["desc_v"] >= DESC_V else None  # 예전 규칙의 설명은 다시 쓸 때까지 숨긴다
 
     def roman(self, ko: str | None) -> str | None:
         r = self.found.get(ko.strip()) if ko else None
         return r["roman"] if r else None
 
+    def _stale(self, ko: str) -> bool:
+        r = self.found[ko]
+        return r["roman"] is None or r["desc_v"] < DESC_V
+
     def missing(self) -> dict[Kind, list[str]]:
-        """번역이 없는 글. 메뉴는 로마자가 비어 있어도 다시 맡긴다 (ensure가 로마자만 채운다)"""
+        """번역이 없는 글. 메뉴는 로마자가 비었거나 설명이 예전 규칙이어도 다시 맡긴다 (ensure가 그것만 채운다)"""
         out = {}
         for kind, ts in self.texts.items():
-            gone = {t for t in ts if t not in self.found or (kind == "menu" and self.found[t]["roman"] is None)}
+            gone = {t for t in ts if t not in self.found or (kind == "menu" and self._stale(t))}
             if gone:
                 out[kind] = sorted(gone)
         return out
