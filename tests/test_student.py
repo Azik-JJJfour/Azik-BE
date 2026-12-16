@@ -42,15 +42,45 @@ def meals_of(body, name, day=0):
 
 def test_cafeterias(client):
     body = client.get("/api/cafeterias").json()
-    assert [c["name"] for c in body] == ["교수회관", "6호관", "1호관"]
+    assert [c["name"] for c in body] == ["교수회관", "6호관", "1호관", "백두관"]
     assert body[0] == {"id": body[0]["id"], "name": "교수회관", "menu_fixed": True, "meal_types": ["lunch"],
-                       "close_time": "15:00", "open_weekdays": [1, 2, 3, 4, 5], "location": "교수회관",
+                       "close_time": "15:00", "open_weekdays": [1, 2, 3, 4, 5], "location": "교수회관", "directions": None,
+                       "info": body[0]["info"],
                        "meal_hours": [{"meal_type": "lunch", "weekdays": [1, 2, 3, 4, 5], "open": "10:30", "close": "15:00",
-                                       "price_label": "8,000원 (잇츠미 조합원 7,000원)"}]}
+                                       "price_label": "8,000원 (잇츠미 조합원 7,000원)", "note": None}]}
     # 6호관 점심은 주말에 일찍 끝나서 두 줄, 끼니 순서대로
     six = body[1]["meal_hours"]
     assert [h["meal_type"] for h in six] == ["simple", "breakfast", "lunch", "lunch", "dinner"]
     assert [(h["weekdays"], h["close"]) for h in six if h["meal_type"] == "lunch"] == [([1, 2, 3, 4, 5], "13:30"), ([6, 7], "13:00")]
+
+
+def test_baekdu_hall_lunch_is_two_meals(client):
+    """백두관: 점심이 정식(lunch)·일품(lunch2) 둘, 조식 없음. 금요일은 정식만 (일품·석식은 월~목)"""
+    bd = next(c for c in client.get("/api/cafeterias").json() if c["name"] == "백두관")
+    assert bd["meal_types"] == ["lunch", "lunch2", "dinner"] and bd["open_weekdays"] == [1, 2, 3, 4, 5]
+    hours = {h["meal_type"]: h for h in bd["meal_hours"]}
+    assert (hours["lunch"]["weekdays"], hours["lunch"]["open"], hours["lunch"]["close"], hours["lunch"]["note"]) == (
+        [1, 2, 3, 4, 5], "11:00", "14:30", "식권 14:00 마감")
+    assert hours["lunch2"]["weekdays"] == [1, 2, 3, 4] and hours["dinner"]["weekdays"] == [1, 2, 3, 4]
+    assert hours["lunch2"]["price_label"].startswith("7,000원")
+    with connect() as conn:
+        bid = conn.execute("SELECT id FROM cafeterias WHERE name = '백두관'").fetchone()["id"]
+        conn.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name) VALUES (%s, %s, 'lunch2', '돈가스')", (bid, TUE))
+    assert meals_of(client.get("/api/menus", params={"date": TUE}).json(), "백두관")["lunch2"]["items"][0]["name"] == "돈가스"
+
+
+def test_seed_adds_missing_cafeteria_only(client):
+    """나중에 더한 식당(백두관)만 새로 만들고 PIN을 낸다. 이미 있는 식당의 링크·PIN은 그대로"""
+    with connect() as conn:
+        before = {r["name"]: (r["slug"], r["pin_hash"]) for r in conn.execute("SELECT name, slug, pin_hash FROM cafeterias")}
+        bid = conn.execute("SELECT id FROM cafeterias WHERE name = '백두관'").fetchone()["id"]
+        for t in ("menu_items", "meal_hours"):
+            conn.execute(f"DELETE FROM {t} WHERE cafeteria_id = %s", (bid,))
+        conn.execute("DELETE FROM cafeterias WHERE id = %s", (bid,))
+        created = seed(conn)
+        after = {r["name"]: (r["slug"], r["pin_hash"]) for r in conn.execute("SELECT name, slug, pin_hash FROM cafeterias")}
+    assert [name for name, _, _ in created] == ["백두관"] and len(created[0][2]) == 6
+    assert {k: v for k, v in after.items() if k != "백두관"} == {k: v for k, v in before.items() if k != "백두관"}
 
 
 def test_seed_again_fills_details_without_duplicates(client):
@@ -58,7 +88,9 @@ def test_seed_again_fills_details_without_duplicates(client):
         conn.execute("UPDATE cafeterias SET location = NULL, meal_types = '{lunch}'")
         assert seed(conn) == []  # 식당은 다시 만들지 않는다
     body = client.get("/api/cafeterias").json()
-    assert body[1]["location"] == "기숙사 6호관 지하 1층"
+    assert body[1]["location"] == "학생생활관 6호관 F동 지하 1층"
+    assert body[2]["directions"] == "GS25 편의점 안쪽에 있어요"
+    assert "외부인도 이용할 수 있어요" in body[0]["info"] and body[3]["info"][-1].startswith("방학 동안")
     assert len(body[1]["meal_hours"]) == 5
     # 나중에 더한 끼니(1호관 간편식)도 이미 있는 식당에 들어간다
     assert body[2]["meal_types"] == ["simple", "breakfast", "lunch", "dinner"]

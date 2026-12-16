@@ -1,10 +1,11 @@
-"""식당 3곳과 고정 메뉴를 넣고, 식당별 링크(slug)와 PIN을 화면에 출력한다.
+"""식당 4곳과 고정 메뉴를 넣고, 새로 만든 식당의 링크(slug)와 PIN을 화면에 출력한다.
 
     python -m app.seed
 
 PIN은 암호화해서 저장하므로 출력된 값을 잃어버리면 다시 볼 수 없다. 꼭 따로 적어둘 것.
-이미 식당이 들어 있으면 식당은 다시 만들지 않고, 위치·운영 시간·메뉴 코너만 아래 값으로 맞춘다.
-그래서 이 값들을 고친 뒤 운영 서버에서 다시 실행해도 된다.
+이미 있는 식당(이름이 같은 식당)은 다시 만들지 않고 PIN도 그대로 두며, 위치·운영 시간·메뉴 코너만 아래 값으로 맞춘다.
+없는 식당(나중에 더한 백두관 등)만 새로 만들어 그 식당의 링크와 PIN만 출력한다.
+그래서 이 값들을 고치거나 식당을 더한 뒤 운영 서버에서 다시 실행해도 된다.
 """
 import secrets
 
@@ -17,6 +18,8 @@ CAFETERIAS = [
     ("교수회관", True, ["lunch"], "15:00", [1, 2, 3, 4, 5]),
     ("6호관", False, ["simple", "breakfast", "lunch", "dinner"], "19:00", [1, 2, 3, 4, 5, 6, 7]),
     ("1호관", False, ["simple", "breakfast", "lunch", "dinner"], "19:00", [1, 2, 3, 4, 5, 6, 7]),
+    # 점심이 정식(lunch)·일품(lunch2) 둘이고 조식이 없다. 금요일은 일품·석식을 하지 않는다 (MEAL_HOURS)
+    ("백두관", False, ["lunch", "lunch2", "dinner"], "18:30", [1, 2, 3, 4, 5]),
 ]
 
 FIXED_MENUS = {
@@ -27,11 +30,44 @@ FIXED_MENUS = {
 }  # 1호관 상시 메뉴(이벤트 식사)는 넣지 않는다. 1호관은 식당이 올리는 정식만 보여주기로 했다
 
 # 출처: 제주대 홈페이지 학생식당 안내 (2026-12-10 확인). 위치는 팀에서 정한 표기
-LOCATIONS = {"교수회관": "교수회관", "6호관": "기숙사 6호관 지하 1층", "1호관": "기숙사 1호관 1층"}
+LOCATIONS = {"교수회관": "교수회관", "6호관": "학생생활관 6호관 F동 지하 1층", "1호관": "학생생활관 1호관 지하 1층", "백두관": "학생회관 1층"}
+# 찾아오는 길 (식당 안내문 그대로, 2026-12-16 팀 확인). 학생 식당 화면과 챗봇이 쓴다. 없으면 생략
+DIRECTIONS = {
+    "6호관": "6호관 CU 편의점 오른쪽 건물 안쪽 계단이나 관리사무소 서쪽 바깥 계단으로 오면 돼요",
+    "1호관": "GS25 편의점 안쪽에 있어요",
+}
+# 이용 안내 (식당 안내문을 줄여 옮김, 2026-12-16 팀 확인). 학생 식당 화면의 '이용 안내'와 챗봇이 쓴다
+INFO = {
+    "교수회관": [
+        "외부인도 이용할 수 있어요",
+        "키오스크는 카드 결제만 돼요. 현금은 식당에 문의해 주세요",
+        "구좌당근비빔밥, 감귤비빔국수, 돌담흑짜장덮밥은 잠시 쉬어요",
+    ],
+    "6호관": [
+        "천원의 아침밥은 재학생만 이용할 수 있어요",
+        "이달의 메뉴는 6,500원이에요",
+        "학내 구성원과 외부인 모두 이용할 수 있어요",
+        "키오스크에서 식권을 사서(카드 결제) 이용해요",
+        "문의: 아이비푸드 064-722-9632",
+    ],
+    "1호관": [
+        "공휴일은 쉬어요. 아침은 토요일도 쉬어요",
+        "셰프가 직접 요리하는 푸드코트예요",
+        "학내 구성원과 외부인 모두 이용할 수 있어요",
+        "키오스크로 주문하고 현금·카드 모두 돼요",
+        "문의: 쉐프스키스 070-8900-0900, 010-6363-2028",
+    ],
+    "백두관": [
+        "외부인도 식사할 수 있어요",
+        "키오스크는 카드 결제만 돼요. 현금은 생협 사무실에서 결제한 뒤 이용해요",
+        "재료 수급 등의 사정으로 메뉴가 바뀔 수 있어요",
+        "방학 동안에는 일품·석식 코너를 운영하지 않아요",
+    ],
+}
 
 WEEKDAYS, EVERYDAY = [1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6, 7]
 MEAL_HOURS = {
-    # meal_type, weekdays, open, close, price_label
+    # meal_type, weekdays, open, close, price_label, note (시간 옆 안내, 없으면 생략)
     "교수회관": [("lunch", WEEKDAYS, "10:30", "15:00", "8,000원 (잇츠미 조합원 7,000원)")],
     "6호관": [
         ("simple", [1, 2, 3, 4, 5, 6], "07:30", "09:30", "1,000원 (재학생)"),
@@ -47,6 +83,13 @@ MEAL_HOURS = {
         ("lunch", EVERYDAY, "11:00", "14:00", "6,000원"),
         ("dinner", EVERYDAY, "17:00", "19:00", "6,000원"),
     ],
+    # 출처: 백두관 식당 안내 (2026-12-16 팀 확인). 조합원은 잇츠미 조합원
+    "백두관": [
+        ("lunch", WEEKDAYS, "11:00", "14:30", "6,500원 (구성원·잇츠미 조합원 6,000원, 조합원 3% 추가 적립)", "식권 14:00 마감"),
+        # 일품은 한정 수량이라 다 팔리면 일찍 끝난다. 끝나는 시각이 따로 없어 정식 운영 끝(14:30)으로 둔다
+        ("lunch2", [1, 2, 3, 4], "11:30", "14:30", "7,000원 (구성원·잇츠미 조합원 6,500원, 조합원 3% 추가 적립)", "한정 수량, 다 팔리면 마감"),
+        ("dinner", [1, 2, 3, 4], "17:00", "18:30", "6,500원 (구성원·잇츠미 조합원 6,000원, 조합원 3% 추가 적립)"),
+    ],
 }
 
 CORNERS = {  # 교수회관 고정 메뉴 이름 → 코너
@@ -56,18 +99,20 @@ CORNERS = {  # 교수회관 고정 메뉴 이름 → 코너
 
 
 def fill_details(conn):
-    """끼니·위치·운영 시간·메뉴 코너를 위 값으로 맞춘다. 몇 번을 실행해도 결과가 같다."""
+    """끼니·위치·찾아오는 길·이용 안내·운영 시간·메뉴 코너를 위 값으로 맞춘다. 몇 번을 실행해도 결과가 같다."""
     ids = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM cafeterias")}
     for name, _, meal_types, _, _ in CAFETERIAS:
         conn.execute("UPDATE cafeterias SET meal_types = %s WHERE id = %s", (meal_types, ids[name]))
     for name, location in LOCATIONS.items():
-        conn.execute("UPDATE cafeterias SET location = %s WHERE id = %s", (location, ids[name]))
+        conn.execute("UPDATE cafeterias SET location = %s, directions = %s, info = %s WHERE id = %s",
+                     (location, DIRECTIONS.get(name), INFO.get(name, []), ids[name]))
     for name, hours in MEAL_HOURS.items():
         conn.execute("DELETE FROM meal_hours WHERE cafeteria_id = %s", (ids[name],))
-        for h in hours:
+        for meal_type, weekdays, open_time, close_time, price, *note in hours:
             conn.execute(
-                "INSERT INTO meal_hours (cafeteria_id, meal_type, weekdays, open_time, close_time, price_label) VALUES (%s, %s, %s, %s, %s, %s)",
-                (ids[name], *h),
+                """INSERT INTO meal_hours (cafeteria_id, meal_type, weekdays, open_time, close_time, price_label, note)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                (ids[name], meal_type, weekdays, open_time, close_time, price, note[0] if note else None),
             )
     for item, corner in CORNERS.items():
         conn.execute("UPDATE menu_items SET corner = %s WHERE cafeteria_id = %s AND date IS NULL AND name = %s",
@@ -75,10 +120,11 @@ def fill_details(conn):
 
 
 def seed(conn):
-    """식당을 넣고 [(이름, slug, pin)]을 돌려준다. 이미 있으면 빈 목록. 위치·운영 시간·코너는 언제나 맞춘다."""
+    """없는 식당을 넣고 새로 만든 식당의 [(이름, slug, pin)]을 돌려준다. 모두 있으면 빈 목록. 위치·운영 시간·코너는 언제나 맞춘다."""
     created = []
-    if not conn.execute("SELECT 1 FROM cafeterias LIMIT 1").fetchone():
-        for name, menu_fixed, meal_types, close_time, weekdays in CAFETERIAS:
+    existing = {r["name"] for r in conn.execute("SELECT name FROM cafeterias")}
+    for name, menu_fixed, meal_types, close_time, weekdays in CAFETERIAS:
+        if name not in existing:
             slug = secrets.token_urlsafe(16)
             pin = f"{secrets.randbelow(10**6):06d}"
             pin_hash = bcrypt.hashpw(pin.encode(), bcrypt.gensalt()).decode()
@@ -103,6 +149,6 @@ if __name__ == "__main__":
     with connect() as conn:
         created = seed(conn)
     if not created:
-        print("이미 식당이 들어 있어서 끼니·위치·운영 시간·메뉴 코너만 맞췄어요.")
+        print("새로 만들 식당이 없어서 끼니·위치·운영 시간·메뉴 코너만 맞췄어요.")
     for name, slug, pin in created:
         print(f"{name}\t링크: /owner/login/{slug}\tPIN: {pin}")

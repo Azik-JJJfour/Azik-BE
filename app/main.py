@@ -17,7 +17,7 @@ from app import ai, discord, photos as photo_files, sheets
 from app.db import DB, MEAL_HOURS_SQL, init_schema, today
 from app.owner import router as owner_router
 
-MealType = Literal["simple", "breakfast", "lunch", "dinner"]
+MealType = Literal["simple", "breakfast", "lunch", "lunch2", "dinner"]
 
 
 @asynccontextmanager
@@ -42,7 +42,7 @@ def bad_value(request, exc):
 @app.get("/api/cafeterias")
 def list_cafeterias(db=DB):
     rows = db.execute(
-        f"SELECT id, name, menu_fixed, meal_types, close_time, open_weekdays, location, {MEAL_HOURS_SQL} FROM cafeterias ORDER BY id"
+        f"SELECT id, name, menu_fixed, meal_types, close_time, open_weekdays, location, directions, info, {MEAL_HOURS_SQL} FROM cafeterias ORDER BY id"
     ).fetchall()
     for r in rows:
         r["close_time"] = r["close_time"].strftime("%H:%M")

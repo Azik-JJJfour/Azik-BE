@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
 from app import sheets
-from app.ai import MEAL_NAMES
+from app.ai import meal_name
 from app.db import DB
 
 log = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ def _cut(text: str, n: int) -> str:
 
 def embed(f, by: str | None = None) -> dict:
     """의견 한 건을 디스코드 카드(embed)로: 제목(시트 링크) · 메뉴별 👍/👎 · 먹고 싶은 메뉴 · 한 줄 의견 · 상태"""
-    where = " · ".join(x for x in (f["cafeteria"], MEAL_NAMES.get(f["meal_type"])) if x)
+    where = " · ".join(x for x in (f["cafeteria"], meal_name(f["meal_type"], f.get("meal_types"))) if x)
     title = f"{where} 평가" if f["kind"] == "cafeteria" and where else "서비스 건의"
     lines, fields = [], []
     for line in f["content"].splitlines():

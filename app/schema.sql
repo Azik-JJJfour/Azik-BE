@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS menu_items (
     id           serial PRIMARY KEY,
     cafeteria_id int NOT NULL REFERENCES cafeterias,
     date         date,  -- NULL = 매일 같은 고정 메뉴
-    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner')),
     name         text NOT NULL,
     sort_order   int NOT NULL DEFAULT 0
 );
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS food_photos (
     id           serial PRIMARY KEY,
     cafeteria_id int NOT NULL REFERENCES cafeterias,
     date         date,  -- NULL = 고정 사진
-    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner')),
     image_url    text NOT NULL,
     created_at   timestamptz NOT NULL DEFAULT now()
 );
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS feedbacks (
     id           serial PRIMARY KEY,
     kind         text NOT NULL CHECK (kind IN ('cafeteria', 'service')),
     cafeteria_id int REFERENCES cafeterias,
-    meal_type    text CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    meal_type    text CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner')),
     content      text NOT NULL CHECK (char_length(content) BETWEEN 1 AND 1000),
     source       text NOT NULL CHECK (source IN ('web', 'mcp')),
     status       text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'blocked', 'held', 'accepted')),
@@ -70,11 +70,12 @@ CREATE INDEX IF NOT EXISTS chat_log_at ON chat_log (at);
 -- 끼니별 운영 시간·가격 (#11). 요일마다 시간이 다르면 줄을 나눈다 (6호관 점심: 평일 ~13:30, 주말 ~13:00)
 CREATE TABLE IF NOT EXISTS meal_hours (
     cafeteria_id int NOT NULL REFERENCES cafeterias,
-    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner')),
     weekdays     smallint[] NOT NULL,  -- 1=월 … 7=일
     open_time    time NOT NULL,
     close_time   time NOT NULL,
-    price_label  text  -- "6,000원", "8,000원 (잇츠미 조합원 7,000원)"
+    price_label  text,  -- "6,000원", "8,000원 (잇츠미 조합원 7,000원)"
+    note         text   -- 시간 옆에 붙는 안내 ("식권 14:00 마감")
 );
 
 -- 품절과 상관없는 긴급공지. 끼니마다 여러 개 올릴 수 있고, 날짜별로 적어서 다음 날이면 저절로 안 보인다
@@ -82,7 +83,7 @@ CREATE TABLE IF NOT EXISTS notices (
     id           serial PRIMARY KEY,
     cafeteria_id int NOT NULL REFERENCES cafeterias,
     date         date NOT NULL,
-    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner')),
     content      text NOT NULL CHECK (char_length(content) BETWEEN 1 AND 100),
     created_at   timestamptz NOT NULL DEFAULT now()
 );
@@ -91,13 +92,15 @@ CREATE TABLE IF NOT EXISTS notices (
 CREATE TABLE IF NOT EXISTS meal_notes (
     cafeteria_id int NOT NULL REFERENCES cafeterias,
     date         date NOT NULL,
-    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'dinner')),
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner')),
     note         text NOT NULL,
     PRIMARY KEY (cafeteria_id, date, meal_type)
 );
 
 -- 이미 만들어진 표에 나중에 더한 칸 (CREATE TABLE IF NOT EXISTS는 있는 표를 건드리지 않아서 따로 더한다)
 ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS location text;
+ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS info text[] NOT NULL DEFAULT '{}';  -- 이용 안내 줄들 ("외부인도 이용할 수 있어요")
+ALTER TABLE cafeterias ADD COLUMN IF NOT EXISTS directions text;  -- 찾아오는 길 "GS25 편의점 안쪽에 있어요"
 ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS corner text;  -- 교수회관 "돌담 밥상" / "돌담 국수"
 -- 끼니마다 사진을 여러 장 올리고 그중 한 장을 대표로 고른다 (예전에는 끼니마다 1장이라 다시 올리면 바뀌었다)
 ALTER TABLE food_photos DROP CONSTRAINT IF EXISTS food_photos_cafeteria_id_date_meal_type_key;
@@ -107,3 +110,19 @@ CREATE INDEX IF NOT EXISTS food_photos_cafeteria_date ON food_photos (cafeteria_
 -- 1호관은 정식만 보여주기로 해서, 예전에 넣은 1호관 상시 메뉴(date = NULL)를 지운다. 그 메뉴의 품절 기록도 같이 지워진다 (ON DELETE CASCADE).
 -- 서버가 켜질 때마다 실행되지만 한 번 지운 뒤에는 지울 것이 없다
 DELETE FROM menu_items WHERE date IS NULL AND cafeteria_id IN (SELECT id FROM cafeterias WHERE name = '1호관');
+
+-- 백두관(#백두관): 점심이 정식(lunch)·일품(lunch2) 둘이라 끼니 lunch2를 더한다. 이미 만들어진 표는 CHECK가 옛 값이라 바꿔 단다.
+-- 서버가 켜질 때마다 지웠다 다시 달지만, 표가 작아 금방 끝난다
+ALTER TABLE menu_items DROP CONSTRAINT IF EXISTS menu_items_meal_type_check;
+ALTER TABLE menu_items ADD CONSTRAINT menu_items_meal_type_check CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner'));
+ALTER TABLE food_photos DROP CONSTRAINT IF EXISTS food_photos_meal_type_check;
+ALTER TABLE food_photos ADD CONSTRAINT food_photos_meal_type_check CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner'));
+ALTER TABLE feedbacks DROP CONSTRAINT IF EXISTS feedbacks_meal_type_check;
+ALTER TABLE feedbacks ADD CONSTRAINT feedbacks_meal_type_check CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner'));
+ALTER TABLE meal_hours DROP CONSTRAINT IF EXISTS meal_hours_meal_type_check;
+ALTER TABLE meal_hours ADD CONSTRAINT meal_hours_meal_type_check CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner'));
+ALTER TABLE notices DROP CONSTRAINT IF EXISTS notices_meal_type_check;
+ALTER TABLE notices ADD CONSTRAINT notices_meal_type_check CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner'));
+ALTER TABLE meal_notes DROP CONSTRAINT IF EXISTS meal_notes_meal_type_check;
+ALTER TABLE meal_notes ADD CONSTRAINT meal_notes_meal_type_check CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner'));
+ALTER TABLE meal_hours ADD COLUMN IF NOT EXISTS note text;
