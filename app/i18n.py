@@ -4,6 +4,7 @@
 한 번 번역한 글은 다시 묻지 않는다. 학생이 볼 때 아직 번역이 없으면 한국어를 그대로 보내고 그때 번역을 건다.
 """
 import logging
+import re
 from typing import Iterable, Literal
 
 from fastapi import HTTPException
@@ -59,9 +60,23 @@ OFFICIAL: dict[str, tuple[str, str, str, str, str, str, str]] = {
     ),
 }
 
-# 메뉴 설명 규칙의 버전. 규칙(ai.TRANSLATE_PROMPT의 설명)을 바꾸면 올린다.
-# 예전 규칙으로 쓴 설명은 보여 주지 않고, 학생이 볼 때 설명만 다시 쓴다 (이름·로마자는 그대로)
-DESC_V = 2
+# 메뉴 설명·로마자 규칙의 버전. 규칙(ai.TRANSLATE_PROMPT의 설명·로마자)을 바꾸면 올린다.
+# 예전 규칙으로 쓴 설명·로마자는 보여 주지 않고, 학생이 볼 때 그것만 다시 쓴다 (번역 이름은 그대로)
+# 2: 설명은 이름에 적힌 것만, 3: 로마자는 소리 나는 대로 (백미밥 → Baengmibap)
+DESC_V = 3
+
+
+def guess_lang(text: str) -> Literal["ko", "en", "zh", "ja"] | None:
+    """질문 글자로 언어를 짐작한다. 한글이 있으면 한국어, 가나는 일본어, 한자만 있으면 중국어, 로마자면 영어"""
+    if re.search(r"[가-힣]", text):
+        return "ko"
+    if re.search(r"[\u3040-\u30ff]", text):
+        return "ja"
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return "zh"
+    if re.search(r"[A-Za-z]", text):
+        return "en"
+    return None
 
 
 def save_official() -> None:
@@ -109,10 +124,12 @@ def ensure(texts: Iterable[str | None], kind: Kind) -> None:
             with connect() as db:
                 for t in rows:
                     db.execute(
-                        # 이미 있는 줄은 고친 번역일 수 있어서 이름은 그대로 두고, 비어 있는 로마자와 예전 규칙의 설명만 채운다
+                        # 이미 있는 줄은 고친 번역일 수 있어서 이름은 그대로 두고, 비어 있는 로마자와 예전 규칙의 설명·로마자만 채운다
                         """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman, desc_v)
                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                           ON CONFLICT (ko) DO UPDATE SET roman = COALESCE(translations.roman, EXCLUDED.roman),
+                           ON CONFLICT (ko) DO UPDATE SET
+                             roman = CASE WHEN translations.desc_v < EXCLUDED.desc_v THEN EXCLUDED.roman
+                                          ELSE COALESCE(translations.roman, EXCLUDED.roman) END,
                              desc_en = EXCLUDED.desc_en, desc_zh = EXCLUDED.desc_zh, desc_ja = EXCLUDED.desc_ja,
                              desc_v = EXCLUDED.desc_v
                            WHERE EXCLUDED.kind = 'menu' AND (translations.roman IS NULL OR translations.desc_v < EXCLUDED.desc_v)""",
@@ -145,7 +162,7 @@ class Lookup:
 
     def roman(self, ko: str | None) -> str | None:
         r = self.found.get(ko.strip()) if ko else None
-        return r["roman"] if r else None
+        return r["roman"] if r and r["desc_v"] >= DESC_V else None  # 예전 규칙의 로마자도 다시 쓸 때까지 숨긴다
 
     def _stale(self, ko: str) -> bool:
         r = self.found[ko]

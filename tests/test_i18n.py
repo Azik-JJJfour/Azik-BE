@@ -146,9 +146,15 @@ def test_chat_answers_in_chosen_language(ctx, ai):
     c.post("/api/chat", json={"message": "점심 뭐야?"}, headers=me)
     assert "한국어로 답한다" in ai.calls[-1][1] and "en:제육볶음" not in ai.calls[-1][1]
     # 화면이 한국어여도 영어로 물으면 영어로 답하게 한다 (메뉴 이름 뒤에 한국어)
-    c.post("/api/chat", json={"message": "I wanna fresh vegetable"}, headers=me)
-    assert "질문을 쓴 언어로" in ai.calls[-1][1] and "괄호에 한국어 이름" in ai.calls[-1][1]
+    other = {"X-Client-Id": "21111111-2222-4333-8444-555555555555"}  # 한 사람은 하루 2번까지라 다른 브라우저로
+    assert c.post("/api/chat", json={"message": "I wanna fresh vegetable"}, headers=other).status_code == 200
+    prompt = ai.calls[-1][1]
+    assert "질문을 쓴 언어로" in prompt and "Dorm 1 (1호관)" in prompt and "en:제육볶음" in prompt  # 영어 이름을 앞에
+
     assert c.post("/api/chat", json={"message": "hi", "lang": "fr"}, headers=me).status_code == 422
+
+def test_guess_lang():
+    assert [i18n.guess_lang(x) for x in ["점심 뭐야", "lunch?", "午饭吃什么", "お昼は何？", "1 2 3"]] == ["ko", "en", "zh", "ja", None]
 
 
 def test_menu_translated_before_roman_column_gets_roman(ctx, translator):
@@ -167,15 +173,16 @@ def test_description_from_old_rule_is_hidden_and_rewritten(ctx, translator):
     c, cafs = ctx
     save(c, cafs["6호관"], ["제육볶음", "백미밥"])
     with connect() as db:
-        db.execute("UPDATE translations SET desc_v = 1, desc_en = 'Salad with a tangy house dressing.', en = 'Fixed by hand' "
+        db.execute("UPDATE translations SET desc_v = 1, desc_en = 'Salad with a tangy house dressing.', en = 'Fixed by hand', "
+                   "roman = 'Baekmi Bap' "
                    "WHERE ko = '백미밥'")
     rice = next(i for i in six_lunch(c, "en")["items"] if i["name"] == "백미밥")
-    assert rice["name_tr"] == "Fixed by hand" and rice["description"] is None  # 예전 설명은 안 보인다
+    assert rice["name_tr"] == "Fixed by hand" and rice["description"] is None and rice["name_roman"] is None  # 예전 것은 안 보인다
     with connect() as db:
-        row = db.execute("SELECT en, desc_en, desc_v FROM translations WHERE ko = '백미밥'").fetchone()
-    assert row == {"en": "Fixed by hand", "desc_en": "en desc:백미밥", "desc_v": i18n.DESC_V}
+        row = db.execute("SELECT en, desc_en, roman, desc_v FROM translations WHERE ko = '백미밥'").fetchone()
+    assert row == {"en": "Fixed by hand", "desc_en": "en desc:백미밥", "roman": "roman:백미밥", "desc_v": i18n.DESC_V}
 
 
 def test_translate_prompt_keeps_description_to_the_name():
     rule = ai_module.TRANSLATE_PROMPT["menu"]
-    assert "이름에 적힌 것만" in rule and "house dressing" in rule
+    assert "이름에 적힌 것만" in rule and "house dressing" in rule and "Baengmibap" in rule
