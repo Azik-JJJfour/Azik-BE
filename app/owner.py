@@ -6,12 +6,12 @@ import logging
 import os
 import secrets
 import time
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated, Literal
 
 import bcrypt
 import boto3
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -348,15 +348,17 @@ def delete_photo(photo_id: int, cafeteria=Depends(current_cafeteria), db=DB):
 
 
 @router.get("/feedbacks")
-def my_feedbacks(cafeteria=Depends(current_cafeteria), db=DB):
-    """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 오늘 처음 본 것."""
+def my_feedbacks(days: int = Query(1, ge=1, le=7), cafeteria=Depends(current_cafeteria), db=DB):
+    """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 최근 days일(오늘 포함) 안에 처음 본 것."""
     sheets.sync(db)
     mine = "cafeteria_id = %(cid)s AND kind = 'cafeteria' AND status = 'accepted'"
-    p = {"cid": cafeteria["id"], "today": today()}
+    day = today()
+    p = {"cid": cafeteria["id"], "start": day - timedelta(days=days - 1), "end": day}
     db.execute(f"UPDATE feedbacks SET shown_at = now() WHERE {mine} AND shown_at IS NULL", p)
     # DB 시간대가 한국 시간이라 shown_at::date가 한국 날짜다
     return db.execute(
-        f"SELECT id, meal_type, content, created_at FROM feedbacks WHERE {mine} AND shown_at::date = %(today)s ORDER BY created_at, id", p
+        f"""SELECT id, meal_type, content, created_at, shown_at FROM feedbacks
+            WHERE {mine} AND shown_at::date BETWEEN %(start)s AND %(end)s ORDER BY created_at, id""", p
     ).fetchall()
 
 # ---------- 운영진(JBOB 팀)에게 요청 ----------

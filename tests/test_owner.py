@@ -453,6 +453,56 @@ def test_owner_feedbacks_shows_accepted_once_a_day(ctx):
     assert c.get("/api/owner/feedbacks").status_code == 401
 
 
+@pytest.fixture
+def add_feedback(ctx):
+    """교수회관 의견을 원하는 날짜로 넣고, 다른 테스트에 남지 않게 끝나면 지운다."""
+    ids = []
+
+    def add(content, *, cafeteria="교수회관", kind="cafeteria", status="accepted", created_at="2026-01-01 12:00+09", shown_at=None):
+        with connect() as conn:
+            ids.append(conn.execute(
+                """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status, created_at, shown_at)
+                   VALUES (%s, %s, 'lunch', %s, 'web', %s, %s, %s) RETURNING id""",
+                (kind, ctx[1][cafeteria]["id"], content, status, created_at, shown_at)).fetchone()["id"])
+        return ids[-1]
+
+    yield add
+    with connect() as conn:
+        conn.execute("DELETE FROM feedbacks WHERE id = ANY(%s)", (ids,))
+
+
+def shown_at_of(feedback_id):
+    with connect() as conn:
+        return conn.execute("SELECT shown_at FROM feedbacks WHERE id = %s", (feedback_id,)).fetchone()["shown_at"]
+
+
+def test_owner_feedbacks_recent_days(ctx, add_feedback):
+    c, cafs = ctx
+    ago = lambda n: today() - timedelta(days=n)
+    add_feedback("7일 전 밤에 봄", shown_at=f"{ago(7)} 23:59+09")
+    add_feedback("6일 전 새벽에 봄", shown_at=f"{ago(6)} 00:00+09", created_at="2026-01-02 12:00+09")
+    add_feedback("어제 봄", shown_at=f"{ago(1)} 12:00+09", created_at="2026-01-03 12:00+09")
+    new = add_feedback("아직 안 봄", created_at="2026-01-04 12:00+09")  # 쓴 날은 오래전이어도 오늘 처음 보면 오늘 치다
+
+    def get(**params):
+        r = c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params=params)
+        assert r.status_code == 200
+        return r.json()
+
+    week = get(days=7)
+    assert [f["content"] for f in week] == ["6일 전 새벽에 봄", "어제 봄", "아직 안 봄"]
+    assert week[0]["shown_at"] == f"{ago(6)}T00:00:00+09:00"
+    assert week[2]["shown_at"][:10] == str(today()) and shown_at_of(new)  # 처음 보여 준 시각이 적힌다
+    assert [f["content"] for f in get(days=2)] == ["어제 봄", "아직 안 봄"]
+    assert [f["content"] for f in get()] == [f["content"] for f in get(days=1)] == ["아직 안 봄"]
+
+
+@pytest.mark.parametrize("days", [0, 8, "x"])
+def test_owner_feedbacks_days_out_of_range(ctx, days):
+    c, cafs = ctx
+    assert c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params={"days": days}).status_code == 422
+
+
 # ---------- 의견 1차 필터 ----------
 
 def status_of(feedback_id):
