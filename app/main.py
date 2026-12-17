@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app import ai, discord, i18n, photos as photo_files, seed, sheets
-from app.db import DB, MEAL_HOURS_SQL, init_schema, today
+from app.db import DB, MEAL_HOURS_SQL, connect, init_schema, today
 from app.owner import router as owner_router
 
 MealType = Literal["simple", "breakfast", "lunch", "lunch2", "dinner"]
@@ -25,6 +25,8 @@ async def lifespan(app):
     init_schema()
     seed.sync_details()  # seed.py 의 위치·안내·운영 시간을 배포만 해도 반영
     i18n.save_official()  # 교수회관 메뉴판의 공식 영·중·일 이름
+    with connect() as db:
+        forget_old_chats(db)
     yield
 
 
@@ -258,8 +260,18 @@ class Chat(BaseModel):
     lang: i18n.Lang | None = None  # 학생이 고른 화면 언어. 주면 그 언어로 답한다
 
 
+CHAT_KEEP_DAYS = 7  # 개인정보 처리방침에 적은 보관 기간
+
+
+def forget_old_chats(db):
+    """브라우저 번호별 질문 횟수와 질문 시각을 CHAT_KEEP_DAYS일이 지나면 지운다 (서버가 켜질 때와 질문이 올 때마다)"""
+    db.execute("DELETE FROM chat_usage WHERE date < %s", (today() - timedelta(days=CHAT_KEEP_DAYS),))
+    db.execute("DELETE FROM chat_log WHERE at < now() - make_interval(days => %s)", (CHAT_KEEP_DAYS,))
+
+
 @app.post("/api/chat")
 def chat(body: Chat, tasks: BackgroundTasks, x_client_id: UUID = Header(), db=DB):
+    forget_old_chats(db)
     # 브라우저 번호는 바꿔 보낼 수 있어서 전체 한도도 같이 본다
     total = db.execute("SELECT coalesce(sum(count), 0) AS n FROM chat_usage WHERE date = %s", (today(),)).fetchone()["n"]
     if total >= CHAT_TOTAL_PER_DAY:
