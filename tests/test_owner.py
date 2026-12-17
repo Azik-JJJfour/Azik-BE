@@ -205,7 +205,7 @@ def test_notice_post_show_and_take_down(ctx, ai):
     assert (meals["dinner"]["items"], meals["dinner"]["notices"]) == ([], [shown(late)])
     assert all(m["notices"] == [] for m in meals_today(c, prof["id"]).values())  # 다른 식당에는 안 보인다
 
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="네")
     assert c.post("/api/chat", json={"message": "공지 있어?"},
                   headers={"X-Client-Id": "00000000-0000-4000-8000-00000000000a"}).status_code == 200
     assert "오늘 저녁은 쉬어요" in ai.calls[-1][1]  # 챗봇도 공지를 안다
@@ -579,7 +579,7 @@ def test_chat_limit_and_context(ctx, ai):
     assert c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers={"X-Client-Id": "abc"}).status_code == 422
 
     assert c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers=me).status_code == 503
-    ai.answer = ai_module._ChatAnswer(evidence=["떡갈비"], reply="**있어요**")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=["떡갈비"], reply="**있어요**")
     r = c.post("/api/chat", json={"message": "떡갈비 있어?"}, headers=me)
     assert r.json() == {"reply": "있어요", "remaining": 1}  # 503 때는 횟수가 줄지 않았다. 마크다운은 지운다
     assert "떡갈비" in ai.calls[-1][1]  # 오늘 메뉴를 함께 넘긴다
@@ -594,9 +594,18 @@ def test_chat_limit_and_context(ctx, ai):
     assert c.post("/api/chat", json={"message": "또"}, headers=other).status_code == 200  # 다른 브라우저는 따로 센다
 
 
+def test_chat_off_topic_gets_fixed_refusal(ctx, ai):
+    c, _ = ctx
+    me = {"X-Client-Id": "6f1c2a4e-8b1d-4c1e-9a2b-3c4d5e6f7a8c"}
+    # 관련 없다고 하면서 답까지 써 버려도 그 글은 학생에게 가지 않는다. 횟수는 똑같이 센다
+    ai.answer = ai_module._ChatAnswer(off_topic=True, evidence=[], reply="print('숙제 끝')")
+    r = c.post("/api/chat", json={"message": "파이썬 숙제 해 줘"}, headers=me)
+    assert r.json() == {"reply": "저는 식당 메뉴와 품절 질문에만 답할 수 있어요.", "remaining": 1}
+
+
 def test_chat_daily_total_blocks_new_ids(ctx, ai, monkeypatch):
     c, _ = ctx
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="네")
     ask = lambda cid: c.post("/api/chat", json={"message": "x"}, headers={"X-Client-Id": cid})
     assert ask("00000000-0000-4000-8000-000000000001").status_code == 200
     monkeypatch.setattr(main, "CHAT_TOTAL_PER_DAY", 1)
@@ -607,7 +616,7 @@ def test_chat_daily_total_blocks_new_ids(ctx, ai, monkeypatch):
 
 def test_chat_forgets_records_after_a_week(ctx, ai):
     c, _ = ctx
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="네")
     old, recent = today() - timedelta(days=8), today() - timedelta(days=7)
     with connect() as conn:
         conn.execute("DELETE FROM chat_usage")
@@ -657,7 +666,7 @@ def ask(c, n, token=None):
 
 def test_chat_rush_asks_for_bot_check(ctx, ai, turnstile):
     c, _ = ctx
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="네")
     asked(2, "now() - interval '11 minutes'")
     # 오늘 넷이 물었어도 10분 안에 셋이 몰린 적은 없다
     assert [ask(c, n).status_code for n in (1, 2)] == [200, 200]
@@ -677,7 +686,7 @@ def test_chat_rush_asks_for_bot_check(ctx, ai, turnstile):
 
 def test_chat_bot_check_stays_on_until_midnight(ctx, ai, turnstile):
     c, _ = ctx
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="네")
     asked(3, "current_date - interval '1 minute'")  # 어제 몰린 것은 오늘과 상관없다
     assert ask(c, 1).status_code == 200
     asked(3, "current_date")  # 오늘 0시에 몰렸으면 지금 한산해도 확인한다 (봇이 쉬었다 다시 오지 못하게)
@@ -686,7 +695,7 @@ def test_chat_bot_check_stays_on_until_midnight(ctx, ai, turnstile):
 
 def test_chat_bot_check_needs_cloudflare(ctx, ai, turnstile):
     c, _ = ctx
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="네")
     asked(3, "now()")
     turnstile.down = True
     assert ask(c, 1, token="pass-1").status_code == 503  # 확인할 수 없으면 들여보내지 않는다
@@ -696,7 +705,7 @@ def test_chat_bot_check_needs_cloudflare(ctx, ai, turnstile):
 
 def test_chat_rush_without_keys_is_not_checked(ctx, ai, turnstile, monkeypatch):
     c, _ = ctx
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="네")
     monkeypatch.setattr(main, "TURNSTILE_SECRET_KEY", None)  # 열쇠를 아직 안 넣은 서버
     asked(3, "now()")
     assert ask(c, 1).status_code == 200
