@@ -265,6 +265,28 @@ def test_save_menus_replaces_only_given_dates(ctx):
     assert [i["name"] for i in menus_of(c, six["id"], "2026-03-03")["dinner"]] == ["카레"]
 
 
+def test_save_menus_keeps_unchanged_items(ctx):
+    """오늘 메뉴를 고쳐 다시 저장해도 그대로인 메뉴는 id와 품절 표시가 남는다 (점심 중에 오타를 고쳐도 품절이 풀리지 않게)."""
+    c, cafs = ctx
+    six = cafs["6호관"]
+    item = six["today_item"]  # 오늘 점심 떡갈비
+
+    def lunch(*names):
+        return c.put("/api/owner/menus", json={"items": [{"date": str(today()), "meal_type": "lunch", "name": n} for n in names]},
+                     headers=six["auth"])
+
+    assert c.put(f"/api/owner/sold-outs/{item}", json={"substitute": "돈가스"}, headers=six["auth"]).status_code == 200
+    assert lunch("된장굮", "떡갈비").status_code == 200
+    assert lunch("된장국", "떡갈비").status_code == 200  # 오타 고치기
+    got = menus_of(c, six["id"], today())["lunch"]
+    assert [(i["name"], i["sold_out"] and i["sold_out"]["substitute"]) for i in got] == [("된장국", None), ("떡갈비", "돈가스")]
+    assert got[1]["id"] == item
+    # 요청에서 빠진 메뉴는 지워진다
+    assert lunch("떡갈비").status_code == 200
+    assert [i["id"] for i in menus_of(c, six["id"], today())["lunch"]] == [item]
+    c.delete(f"/api/owner/sold-outs/{item}", headers=six["auth"])
+
+
 def test_save_menus_rules(ctx, one_without_simple):
     c, cafs = ctx
     item = {"date": "2026-03-02", "meal_type": "lunch", "name": "x"}
@@ -594,6 +616,35 @@ def test_chat_limit_and_context(ctx, ai):
     assert c.post("/api/chat", json={"message": "또"}, headers=other).status_code == 200  # 다른 브라우저는 따로 센다
 
 
+def test_chat_does_not_lock_while_ai_thinks(ctx, monkeypatch):
+    """AI 답을 기다리는 동안 횟수 줄을 잠가 두지 않는다 (같은 브라우저의 다음 질문이 줄 서서 기다리지 않게).
+    AI가 실패하면 올린 횟수와 기록은 되돌린다."""
+    c, _ = ctx
+    me = "00000000-0000-4000-8000-0000000000aa"
+    seen, fail = [], [False]
+
+    def fake_chat(message, context, lang=None, translated=False):
+        with connect() as other:  # 다른 요청처럼 그 줄을 바로 잡아 본다. 잠겨 있으면 NOWAIT라 바로 실패한다
+            seen.append(other.execute("SELECT count FROM chat_usage WHERE client_id = %s AND date = %s FOR UPDATE NOWAIT",
+                                      (me, today())).fetchone())
+            seen.append(other.execute("SELECT count(*) AS n FROM chat_log").fetchone()["n"])
+        if fail[0]:
+            raise main.HTTPException(503, "AI가 잠시 응답하지 않아요.")
+        return "네"
+
+    monkeypatch.setattr(ai_module, "chat", fake_chat)
+    with connect() as conn:
+        conn.execute("DELETE FROM chat_log")
+    ask = lambda: c.post("/api/chat", json={"message": "x"}, headers={"X-Client-Id": me})
+    assert ask().json() == {"reply": "네", "remaining": 1}
+    assert seen == [{"count": 1}, 1]  # 이미 저장돼 있고 잠겨 있지 않다
+    fail[0] = True
+    assert ask().status_code == 503
+    with connect() as conn:
+        assert conn.execute("SELECT count FROM chat_usage WHERE client_id = %s", (me,)).fetchone()["count"] == 1
+        assert conn.execute("SELECT count(*) AS n FROM chat_log").fetchone()["n"] == 1
+
+
 def test_chat_daily_total_blocks_new_ids(ctx, ai, monkeypatch):
     c, _ = ctx
     ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
@@ -736,6 +787,77 @@ def test_sheet_old_row_in_first_tab(ctx, sheet):
     sheet.tabs["학생의견"].append([99, "2026-12-15 10:00", "서비스", "", "", "다크모드", "web", "대기"])
     sheets.set_status(99, "held", "service")
     assert sheet.tabs["학생의견"][0][7] == "보류"
+
+@pytest.fixture
+def press(ctx, monkeypatch):
+    """디스코드 버튼 누르기 (테스트 열쇠로 서명)"""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    c, _ = ctx
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("DISCORD_PUBLIC_KEY", key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex())
+
+    def press(custom_id):
+        body, ts = json.dumps({"type": 3, "data": {"custom_id": custom_id}, "member": {"user": {"global_name": "이슬"}}}).encode(), "1700000000"
+        return c.post("/api/discord/interactions", content=body,
+                      headers={"X-Signature-Ed25519": key.sign(ts.encode() + body).hex(), "X-Signature-Timestamp": ts,
+                               "Content-Type": "application/json"})
+    return press
+
+
+def test_discord_choice_survives_sheet_failure(ctx, ai, sheet, press):
+    """디스코드에서 바꾼 상태를 시트에 못 썼어도, 다음 동기화가 시트의 옛 값으로 되돌리지 않고 시트를 DB에 맞춘다."""
+    c, cafs = ctx
+    six = cafs["6호관"]
+    ai.answer = ai_module._Verdict(abusive=False)
+    fid = c.post("/api/feedbacks", json={"kind": "cafeteria", "cafeteria_id": six["id"], "meal_type": "lunch", "content": "맛있어요",
+                                         "source": "web"}).json()["id"]
+    row = next(r for r in sheet.tabs["학생의견"] if r[0] == fid)
+    sheet.down = True
+    assert press(f"fb:{fid}:accepted").status_code == 200  # 시트에는 못 썼다
+    sheet.down = False
+    assert row[7] == "대기"
+    assert fid in [f["id"] for f in c.get("/api/owner/feedbacks", headers=six["auth"]).json()]  # 반영 그대로
+    assert status_of(fid) == "accepted" and row[7] == "반영"  # 시트를 DB에 맞춰 고쳤다
+    # 그 뒤로 관리자가 시트에서 고르면 그것을 따른다
+    row[7] = "보류"
+    c.get("/api/owner/feedbacks", headers=six["auth"])
+    assert status_of(fid) == "held"
+
+    # 식당 요청도 같다 (다른 테스트가 6호관·1호관 요청 수를 세서 백두관으로)
+    baekdu = cafs["백두관"]["auth"]
+    rid = c.post("/api/owner/requests", headers=baekdu, json={"kind": "bug", "content": "사진이 안 올라가요"}).json()["id"]
+    req = next(r for r in sheet.tabs["식당서비스의견"] if r[0] == rid)
+    sheet.down = True
+    press(f"rq:{rid}:doing")
+    sheet.down = False
+    assert [x["status"] for x in c.get("/api/owner/requests", headers=baekdu).json() if x["id"] == rid] == ["doing"]
+    assert req[7] == "처리 중"
+
+
+def test_discord_choice_while_sheet_is_read(ctx, ai, sheet, monkeypatch):
+    """식당 화면이 시트를 읽는 사이에 디스코드 버튼이 눌리고 시트까지 쓰였으면, 읽어 둔 옛 값으로 되돌리지 않는다."""
+    c, cafs = ctx
+    six = cafs["6호관"]
+    ai.answer = ai_module._Verdict(abusive=False)
+    fid = c.post("/api/feedbacks", json={"kind": "cafeteria", "cafeteria_id": six["id"], "meal_type": "lunch", "content": "짜요",
+                                         "source": "web"}).json()["id"]
+    real_read, pressed = sheets.read, []
+
+    def read_then_press(tab):
+        rows = real_read(tab)  # 버튼이 눌리기 전의 시트 ('대기')
+        if not pressed:
+            pressed.append(tab)
+            with connect() as conn:  # 디스코드 버튼: DB를 바꾸고, 답한 뒤에 시트를 고친다
+                conn.execute("UPDATE feedbacks SET status = 'accepted', reviewed_at = now(), sheet_stale = true WHERE id = %s", (fid,))
+            sheets.set_status(fid, "accepted", "cafeteria")
+        return rows
+
+    monkeypatch.setattr(sheets, "read", read_then_press)
+    c.get("/api/owner/feedbacks", headers=six["auth"])
+    assert pressed and status_of(fid) == "accepted"
+
 
 # ---------- 운영진에게 요청 ----------
 

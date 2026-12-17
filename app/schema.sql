@@ -159,3 +159,10 @@ CREATE TABLE IF NOT EXISTS owner_requests (
     created_at   timestamptz NOT NULL DEFAULT now(),
     handled_at   timestamptz
 );
+
+-- 디스코드 버튼으로 바꾼 상태를 시트에 아직 못 썼으면 true. 시트 동기화는 이 줄을 시트의 옛 값으로 되돌리지 않고, 거꾸로 시트를 DB에 맞춘다
+-- sheet_written_at: 버튼으로 바꾼 상태를 시트에 쓴 시각. 그보다 먼저 읽어 둔 시트 값으로는 DB를 바꾸지 않는다
+ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS sheet_stale boolean NOT NULL DEFAULT false;
+ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS sheet_written_at timestamptz;
+ALTER TABLE owner_requests ADD COLUMN IF NOT EXISTS sheet_stale boolean NOT NULL DEFAULT false;
+ALTER TABLE owner_requests ADD COLUMN IF NOT EXISTS sheet_written_at timestamptz;

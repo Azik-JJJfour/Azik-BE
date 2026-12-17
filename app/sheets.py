@@ -15,6 +15,7 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
 
 from app.ai import meal_name
+from app.db import connect
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +100,12 @@ def _append(s, tab, rows):
         log.exception("구글 시트 쓰기 실패 (%s 탭)", tab)
 
 
+def _put(s, tab, line, label):
+    """그 탭 line번째 줄의 상태 칸(H)을 label로 바꾼다"""
+    r = s[0].put(f"{s[1]}/{_range(tab, f'H{line}')}", params={"valueInputOption": "RAW"}, json={"values": [[label]]}, timeout=5)
+    r.raise_for_status()
+
+
 def _put_status(s, tab, rid, label):
     """그 탭에서 id가 rid인 줄의 상태 칸(H)을 label로 바꾼다. 바꿨으면 True, 줄이 없으면 False, 못 읽으면 None"""
     rows = read(tab)
@@ -107,45 +114,75 @@ def _put_status(s, tab, rid, label):
     line = next((i + 2 for i, r in enumerate(rows) if r and str(r[0]) == str(rid)), None)
     if line is None:
         return False
-    r = s[0].put(f"{s[1]}/{_range(tab, f'H{line}')}", params={"valueInputOption": "RAW"}, json={"values": [[label]]}, timeout=5)
-    r.raise_for_status()
+    _put(s, tab, line, label)
     return True
 
 
+def _mark_written(db, table, rid, status):
+    """디스코드에서 바꾼 상태를 시트에 썼다고 적는다. 그 사이 상태가 또 바뀌었으면 그대로 둔다 (그 상태도 시트에 써야 해서)"""
+    db.execute(f"UPDATE {table} SET sheet_stale = false, sheet_written_at = clock_timestamp() WHERE id = %s AND status = %s",
+               (rid, status))
+
+
 def set_status(fid, status, kind):
-    """시트에서 그 의견 줄의 상태 칸(H)을 바꾼다 (디스코드에서 처리했을 때). 실패해도 넘어간다.
+    """시트에서 그 의견 줄의 상태 칸(H)을 바꾼다 (디스코드에서 처리했을 때). 실패해도 넘어간다 (다음 동기화 때 다시 쓴다).
     종류에 맞는 탭부터 찾고, 없으면 다른 탭도 본다 (탭을 나누기 전에 첫 탭에 적힌 줄)."""
     try:
         s = _session()
         if not s:
             return
         for tab in sorted(TABS.values(), key=lambda t: t != TABS[kind]):
-            if _put_status(s, tab, fid, LABELS[status]) is not False:  # 바꿨거나 못 읽었으면 그만
+            done = _put_status(s, tab, fid, LABELS[status])
+            if done:
+                with connect() as db:
+                    _mark_written(db, "feedbacks", fid, status)
+            if done is not False:  # 바꿨거나 못 읽었으면 그만
                 return
     except Exception:
         log.exception("구글 시트 상태 바꾸기 실패")
 
 
-def sync(db):
-    """시트에서 관리자가 고른 상태를 DB에 옮기고, 시트에 빠진 의견을 다시 추가한다."""
-    # ponytail: 식당이 피드백 화면을 열 때마다 시트 전체를 읽는다. 의견이 수만 줄이 되면 2차 관리자 페이지로 옮긴다
-    rows = []
-    for tab in TABS.values():
-        part = read(tab)
-        if part is None:  # 한 탭이라도 못 읽으면 이번에는 건너뛴다 (못 읽은 탭의 의견을 다시 추가하지 않게)
-            return
-        rows += part
-    seen, changes = [], []
-    for r in rows:
-        if not (r and str(r[0]).isdigit()):
+def _sync_status(db, table, tabs, statuses, labels, time_col):
+    """시트와 DB의 상태를 맞춘다. 시트에 있는 id 목록을 돌려준다 (한 탭이라도 못 읽었으면 None).
+
+    - 디스코드에서 바꿨는데 시트에 아직 못 쓴 줄(sheet_stale)은 DB 상태를 시트에 쓴다
+    - 나머지는 관리자가 시트에서 고른 상태를 DB로 옮긴다. 단, 시트를 읽기 시작한 뒤에 디스코드 상태가 시트에 쓰였으면
+      읽어 둔 값이 그보다 옛것이라 옮기지 않는다
+    """
+    read_at = db.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    found = {}  # id → (탭, 줄 번호, 시트의 상태 글자)
+    for tab in tabs:
+        rows = read(tab)
+        if rows is None:  # 못 읽은 탭의 줄을 다시 추가하지 않게 이번에는 건너뛴다
+            return None
+        for line, r in enumerate(rows, 2):
+            if r and str(r[0]).isdigit():
+                found.setdefault(int(r[0]), (tab, line, r[7].strip() if len(r) > 7 else ""))
+    stale = db.execute(f"SELECT id, status FROM {table} WHERE sheet_stale AND id = ANY(%s)", (list(found),)).fetchall()
+    for r in stale:
+        tab, line, _ = found[r["id"]]
+        try:
+            _put(_session(), tab, line, labels[r["status"]])
+        except Exception:
+            log.exception("구글 시트 상태 다시 쓰기 실패 (%s 탭 %d줄)", tab, line)
             continue
-        seen.append(int(r[0]))
-        status = STATUSES.get(r[7].strip()) if len(r) > 7 else None
-        if status:
-            changes.append((status, int(r[0]), status))
+        _mark_written(db, table, r["id"], r["status"])
+    changes = [(status, rid, status, read_at) for rid, (_, _, label) in found.items() if (status := statuses.get(label))]
     if changes:
         with db.cursor() as cur:
-            cur.executemany("UPDATE feedbacks SET status = %s, reviewed_at = now() WHERE id = %s AND status <> %s", changes)
+            cur.executemany(
+                f"""UPDATE {table} SET status = %s, {time_col} = now()
+                    WHERE id = %s AND status <> %s AND NOT sheet_stale AND (sheet_written_at IS NULL OR sheet_written_at < %s)""",
+                changes)
+    return list(found)
+
+
+def sync(db):
+    """시트에서 관리자가 고른 상태를 DB에 옮기고(디스코드 상태를 못 쓴 줄은 거꾸로), 시트에 빠진 의견을 다시 추가한다."""
+    # ponytail: 식당이 피드백 화면을 열 때마다 시트 전체를 읽는다. 의견이 수만 줄이 되면 2차 관리자 페이지로 옮긴다
+    seen = _sync_status(db, "feedbacks", TABS.values(), STATUSES, LABELS, "reviewed_at")
+    if seen is None:
+        return
     # 막 들어와 시트에 쓰는 중인 의견까지 다시 넣지 않도록 1분 지난 것만
     append(db.execute(f"{ROW_SQL} WHERE f.id <> ALL(%s) AND f.created_at < now() - interval '1 minute' ORDER BY f.id", (seen,)).fetchall())
 
@@ -169,30 +206,20 @@ def append_requests(requests):
 
 
 def set_request_status(rid, status):
-    """시트에서 그 요청 줄의 상태 칸을 바꾼다 (디스코드에서 처리했을 때). 실패해도 넘어간다."""
+    """시트에서 그 요청 줄의 상태 칸을 바꾼다 (디스코드에서 처리했을 때). 실패해도 넘어간다 (다음 동기화 때 다시 쓴다)."""
     try:
         s = _session()
-        if s:
-            _put_status(s, REQUEST_TAB, rid, REQUEST_LABELS[status])
+        if s and _put_status(s, REQUEST_TAB, rid, REQUEST_LABELS[status]):
+            with connect() as db:
+                _mark_written(db, "owner_requests", rid, status)
     except Exception:
         log.exception("구글 시트 상태 바꾸기 실패 (%s 탭)", REQUEST_TAB)
 
 
 def sync_requests(db):
-    """시트에서 관리자가 고른 요청 상태(접수·처리 중·완료)를 DB에 옮기고, 시트에 빠진 요청을 다시 추가한다."""
-    rows = read(REQUEST_TAB)
-    if rows is None:
+    """시트에서 관리자가 고른 요청 상태(접수·처리 중·완료)를 DB에 옮기고(디스코드 상태를 못 쓴 줄은 거꾸로), 시트에 빠진 요청을 다시 추가한다."""
+    seen = _sync_status(db, "owner_requests", [REQUEST_TAB], REQUEST_STATUSES, REQUEST_LABELS, "handled_at")
+    if seen is None:
         return
-    seen, changes = [], []
-    for r in rows:
-        if not (r and str(r[0]).isdigit()):
-            continue
-        seen.append(int(r[0]))
-        status = REQUEST_STATUSES.get(r[7].strip()) if len(r) > 7 else None
-        if status:
-            changes.append((status, int(r[0]), status))
-    if changes:
-        with db.cursor() as cur:
-            cur.executemany("UPDATE owner_requests SET status = %s, handled_at = now() WHERE id = %s AND status <> %s", changes)
     append_requests(db.execute(f"{REQUEST_ROW_SQL} WHERE r.id <> ALL(%s) AND r.created_at < now() - interval '1 minute' ORDER BY r.id",
                                (seen,)).fetchall())

@@ -205,11 +205,19 @@ def save_menus(body: Menus, tasks: BackgroundTasks, cafeteria=Depends(current_ca
     if bad:
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {', '.join(sorted(bad))}")
     dates = sorted({i.date for i in [*body.items, *notes]} | set(body.dates))
-    # 요청에 있는 날짜의 메뉴를 통째로 바꾼다 (그 날짜 품절 기록도 같이 지워짐)
-    db.execute("DELETE FROM menu_items WHERE cafeteria_id = %s AND date = ANY(%s)", (cafeteria["id"], dates))
+    # 요청에 있는 날짜의 메뉴를 요청대로 바꾼다. 날짜·끼니·이름이 같은 메뉴는 원래 줄(id)을 그대로 써서
+    # 점심 중에 오타 하나를 고쳐 다시 저장해도 나머지 메뉴의 품절 표시가 남는다. 요청에 없는 메뉴만 지운다 (그 품절 기록도 같이)
+    old = {}  # (날짜, 끼니, 이름) → 지금 있는 id들
+    for r in db.execute("SELECT id, date, meal_type, name FROM menu_items WHERE cafeteria_id = %s AND date = ANY(%s) ORDER BY id",
+                        (cafeteria["id"], dates)):
+        old.setdefault((r["date"], r["meal_type"], r["name"]), []).append(r["id"])
     for order, i in enumerate(body.items, 1):
-        db.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, %s, %s, %s)",
-                   (cafeteria["id"], i.date, i.meal_type, i.name, order))
+        if same := old.get((i.date, i.meal_type, i.name)):
+            db.execute("UPDATE menu_items SET sort_order = %s WHERE id = %s", (order, same.pop(0)))
+        else:
+            db.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name, sort_order) VALUES (%s, %s, %s, %s, %s)",
+                       (cafeteria["id"], i.date, i.meal_type, i.name, order))
+    db.execute("DELETE FROM menu_items WHERE id = ANY(%s)", ([x for ids in old.values() for x in ids],))
     if body.notes is not None:
         db.execute("DELETE FROM meal_notes WHERE cafeteria_id = %s AND date = ANY(%s)", (cafeteria["id"], dates))
         for n in notes:
