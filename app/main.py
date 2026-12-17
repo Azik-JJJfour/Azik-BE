@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app import ai, discord, i18n, photos as photo_files, seed, sheets
 from app.db import DB, MEAL_HOURS_SQL, connect, init_schema, today
-from app.owner import router as owner_router
+from app.owner import PinDenied, router as owner_router
 
 MealType = Literal["simple", "breakfast", "lunch", "lunch2", "dinner"]
 
@@ -41,6 +41,11 @@ app.include_router(discord.router)
 def bad_value(request, exc):
     # 너무 큰 번호, NUL 글자처럼 DB가 담을 수 없는 값. 서버 잘못(500)이 아니라 입력 잘못(400)으로 답한다
     return JSONResponse({"detail": "입력값이 올바르지 않습니다."}, status_code=400)
+
+
+@app.exception_handler(PinDenied)
+def pin_denied(request, exc):
+    return JSONResponse({"detail": exc.detail, **exc.extra}, status_code=exc.status_code, headers=exc.headers)
 
 
 def _ask_later(tasks: BackgroundTasks, tr: i18n.Lookup):
