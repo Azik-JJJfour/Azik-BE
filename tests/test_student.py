@@ -122,7 +122,7 @@ def test_dated_menu_with_sold_out_and_photo(client):
     tteok, soup = lunch["items"]
     assert (tteok["name"], tteok["sold_out"]["substitute"]) == ("떡갈비", "돈가스")
     assert tteok["sold_out"]["at"].endswith("+09:00")
-    assert soup == {"id": soup["id"], "name": "소고기무국", "corner": None, "fixed": False, "sold_out": None}
+    assert soup == {"id": soup["id"], "name": "소고기무국", "corner": None, "fixed": False, "sold_out": None, "basic": soup["basic"]}
 
 
 def test_fixed_menu_corners(client):

@@ -196,3 +196,34 @@ def test_cafeteria_names_are_fixed(ctx):
     i18n.save_official()  # 서버를 켤 때마다 다시 넣는다
     names = {x["name"]: x["name_tr"] for x in c.get("/api/cafeterias", params={"lang": "en"}).json()}
     assert names["1호관"] == "Dorm 1" and names["6호관"] == "Dorm 6" and names["교수회관"] == "Faculty Hall"
+
+
+def test_menus_say_which_are_basic_without_lang(ctx, translator):
+    """밥·김치 같은 기본 반찬인지는 언어를 고르지 않아도 메뉴마다 실린다 (학생 화면이 메인 메뉴를 앞에 둔다)"""
+    c, cafs = ctx
+    save(c, cafs["6호관"], ["제육볶음", "백미밥", "깍두기"])
+    assert [(i["name"], i["basic"]) for i in six_lunch(c)["items"]] == [("제육볶음", False), ("백미밥", True), ("깍두기", True)]
+
+
+def test_menu_translated_before_basic_column_gets_only_basic(ctx, translator):
+    """기본 반찬 칸이 생기기 전에 번역한 메뉴는 그 칸만 채우고, 고쳐 둔 이름·설명·로마자는 그대로 둔다"""
+    c, cafs = ctx
+    save(c, cafs["6호관"], ["제육볶음", "백미밥"])
+    with connect() as db:
+        db.execute("UPDATE translations SET basic = NULL, en = 'Fixed by hand', desc_en = 'Hand desc', roman = 'Hand roman' WHERE ko = '백미밥'")
+    assert next(i for i in six_lunch(c)["items"] if i["name"] == "백미밥")["basic"] is None  # 이번엔 모르고, 답을 보낸 뒤 채운다
+    with connect() as db:
+        row = db.execute("SELECT en, desc_en, roman, basic FROM translations WHERE ko = '백미밥'").fetchone()
+    assert row == {"en": "Fixed by hand", "desc_en": "Hand desc", "roman": "Hand roman", "basic": True}
+
+
+def test_official_faculty_menus_are_main(ctx):
+    """교수회관 고정 메뉴는 모두 한 그릇 요리라 기본 반찬이 아니다"""
+    with connect() as db:
+        rows = db.execute("SELECT basic FROM translations WHERE ko = ANY(%s)", (list(i18n.OFFICIAL),)).fetchall()
+    assert rows and all(r["basic"] is False for r in rows)
+
+
+def test_translate_prompt_explains_basic():
+    rule = ai_module.TRANSLATE_PROMPT["menu"]
+    assert "basic" in rule and "깍두기 → true" in rule and "김치볶음밥 → false" in rule

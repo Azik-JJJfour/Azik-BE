@@ -99,6 +99,7 @@ def get_menus(
              AND (%(meal)s::text IS NULL OR meal_type = %(meal)s)
            ORDER BY sort_order, id""", p
     ).fetchall()
+    basic, unknown = i18n.basics(db, [i["name"] for i in items])
     sold_outs = {
         (r["menu_item_id"], r["date"]): {"at": r["created_at"], "substitute": r["substitute"]}
         for r in db.execute("SELECT * FROM sold_outs WHERE date BETWEEN %(start)s AND %(end)s", p)
@@ -146,12 +147,15 @@ def get_menus(
                         "photo_url": pics[0]["url"] if pics else None,
                         "photo_uploaded_at": pics[0]["at"] if pics else None,
                         "photos": pics,
+                        # basic: 밥·김치 같은 기본 반찬이면 true (학생 화면이 메인 메뉴를 앞에 두고 아래로 내린다). 아직 모르면 null
                         "items": [{"id": i["id"], "name": i["name"], "corner": i["corner"], "fixed": i["date"] is None,
-                                   "sold_out": sold_outs.get((i["id"], d))}
+                                   "sold_out": sold_outs.get((i["id"], d)), "basic": basic.get(i["name"].strip())}
                                   for i in todays],
                     })
             out.append({"id": c["id"], "name": c["name"], "meals": meals})
         days.append({"date": d, "cafeterias": out})
+    if unknown:
+        tasks.add_task(i18n.ensure, unknown, "menu")  # 기본 반찬인지 아직 모르는 메뉴는 답을 보낸 뒤 AI에 맡긴다
     if lang:
         _add_translations(db, lang, days, items, sold_outs, notices, notes, tasks)
     return {"days": days}
