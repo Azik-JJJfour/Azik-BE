@@ -83,8 +83,8 @@ def guess_lang(text: str) -> Literal["ko", "en", "zh", "ja"] | None:
 # ko: (en, zh, ja)
 CAFETERIA_NAMES: dict[str, tuple[str, str, str]] = {
     "교수회관": ("Faculty Hall", "教授会馆", "教授会館"),
-    "6호관": ("Dorm 6", "6号宿舍楼", "6号館（寮）"),
-    "1호관": ("Dorm 1", "1号宿舍楼", "1号館（寮）"),
+    "6호관": ("Dorm 6", "6号宿舍楼", "6号館"),
+    "1호관": ("Dorm 1", "1号宿舍楼", "1号館"),
     "백두관": ("Baekdu Hall", "白头馆", "白頭館"),
 }
 
