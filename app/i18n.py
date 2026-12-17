@@ -5,6 +5,7 @@
 """
 import logging
 import re
+from time import monotonic
 from typing import Iterable, Literal
 
 from fastapi import HTTPException
@@ -22,6 +23,10 @@ BATCH = {"menu": 12, "text": 30}
 
 # 지금 번역 중인 글. 같은 글을 여러 요청이 동시에 번역하지 않게 한다 (서버 한 대라 프로세스 안에서만 막는다)
 _pending: set[str] = set()
+
+# AI가 답했는데도 빠지거나 덜 채워진 글 → 다시 맡길 시각. 화면을 열 때마다 다시 물으면 볼 때마다 요금이 든다
+_retry_at: dict[str, float] = {}
+RETRY_S = 600
 
 
 # 교수회관 고정 메뉴는 식당 메뉴판에 공식 영어·중국어·일본어 이름이 있어 AI 번역 대신 그대로 쓴다.
@@ -116,7 +121,7 @@ def _clean(texts: Iterable[str | None]) -> set[str]:
 
 def ensure(texts: Iterable[str | None], kind: Kind) -> None:
     """아직 번역이 없는 글만 AI로 번역해 저장한다. 백그라운드에서 부르고, AI가 실패해도 다음에 다시 시도하면 되므로 넘어간다."""
-    wanted = _clean(texts) - _pending
+    wanted = {t for t in _clean(texts) - _pending if _retry_at.get(t, 0) <= monotonic()}
     if not wanted:
         return
     with connect() as db:
@@ -138,6 +143,8 @@ def ensure(texts: Iterable[str | None], kind: Kind) -> None:
             except HTTPException:
                 log.warning("번역 실패, 다음에 다시 시도: %d개", len(chunk))
                 continue
+            done = {t.ko for t in rows if kind == "text" or (t.roman is not None and t.basic is not None)}
+            _retry_at.update(dict.fromkeys(set(chunk) - done, monotonic() + RETRY_S))
             with connect() as db:
                 for t in rows:
                     db.execute(
