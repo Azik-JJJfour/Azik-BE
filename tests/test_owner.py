@@ -703,3 +703,78 @@ def test_sheet_old_row_in_first_tab(ctx, sheet):
     sheet.tabs["학생의견"].append([99, "2026-12-15 10:00", "서비스", "", "", "다크모드", "web", "대기"])
     sheets.set_status(99, "held", "service")
     assert sheet.tabs["학생의견"][0][7] == "보류"
+
+# ---------- 운영진에게 요청 ----------
+
+def test_owner_request(ctx, sheet, monkeypatch):
+    """식당이 요청을 보내면 저장되고, 시트 '식당서비스의견' 탭과 디스코드에 간다. 학생 의견 화면에는 섞이지 않는다."""
+    from app import discord
+    c, cafs = ctx
+    six = cafs["6호관"]
+    sent = []
+    monkeypatch.setattr(discord, "_send", lambda card, components: sent.append((card, components)))
+
+    assert c.post("/api/owner/requests", json={"kind": "bug", "content": "사진이 안 올라가요"}).status_code == 401  # 로그인 필요
+    assert c.post("/api/owner/requests", headers=six["auth"], json={"kind": "hack", "content": "x"}).status_code == 422
+    assert c.post("/api/owner/requests", headers=six["auth"], json={"kind": "bug", "content": "   "}).status_code == 422
+
+    r = c.post("/api/owner/requests", headers=six["auth"], json={"kind": "feature", "content": " =메뉴 복사 기능 주세요 "})
+    assert r.status_code == 201 and r.json()["status"] == "open"
+    rid = r.json()["id"]
+    # 끼니는 비우고 경로는 식당웹. 글은 앞뒤 공백만 지우고 그대로 (=로 시작해도 RAW라 수식이 안 된다)
+    assert [row[:1] + row[2:] for row in sheet.tabs["식당서비스의견"]] == [[rid, "기능 요청", "6호관", "", "=메뉴 복사 기능 주세요", "식당웹", "접수"]]
+    assert sheet.tabs["학생의견"] == [] and sheet.tabs["학생서비스의견"] == []
+    card, components = sent[-1]
+    assert card["title"] == "🏪 6호관 요청 · 기능 요청" and card["fields"][-1]["value"] == "📥 접수"
+    assert [b["custom_id"] for b in components[0]["components"]] == [f"rq:{rid}:open", f"rq:{rid}:doing", f"rq:{rid}:done"]
+
+    # 내 식당 요청만 보이고, 시트에서 '완료'로 바꾸면 DB에도 옮겨진다
+    sheet.tabs["식당서비스의견"][0][7] = "완료"
+    mine = c.get("/api/owner/requests", headers=six["auth"]).json()
+    assert [(x["id"], x["kind"], x["status"]) for x in mine] == [(rid, "feature", "done")] and mine[0]["handled_at"]
+    assert c.get("/api/owner/requests", headers=cafs["1호관"]["auth"]).json() == []
+    assert "=메뉴 복사 기능 주세요" not in [f["content"] for f in c.get("/api/owner/feedbacks", headers=six["auth"]).json()]  # 학생 의견 화면에는 안 나온다
+
+    # 시트에 못 쓴 요청은 다음 동기화 때 다시 넣는다
+    sheet.down = True
+    lost = c.post("/api/owner/requests", headers=six["auth"], json={"kind": "etc", "content": "전화번호 바뀌었어요"}).json()["id"]
+    sheet.down = False
+    with connect() as conn:
+        conn.execute("UPDATE owner_requests SET created_at = created_at - interval '2 minutes' WHERE id = %s", (lost,))
+    c.get("/api/owner/requests", headers=six["auth"])
+    assert [row[0] for row in sheet.tabs["식당서비스의견"]].count(lost) == 1
+
+
+def test_owner_request_daily_limit(ctx, monkeypatch):
+    from app import owner
+    c, cafs = ctx
+    monkeypatch.setattr(owner, "REQUESTS_PER_DAY", 2)
+    body = {"kind": "bug", "content": "안 돼요"}
+    assert [c.post("/api/owner/requests", headers=cafs["1호관"]["auth"], json=body).status_code for _ in range(3)] == [201, 201, 429]
+    assert c.post("/api/owner/requests", headers=cafs["교수회관"]["auth"], json=body).status_code == 201  # 식당마다 따로 센다
+
+
+def test_discord_request_buttons(ctx, sheet, monkeypatch):
+    """디스코드에서 요청 카드의 버튼을 누르면 요청 상태와 시트가 같이 바뀐다."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    c, cafs = ctx
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("DISCORD_PUBLIC_KEY", key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex())
+
+    def send(payload):
+        body, ts = json.dumps(payload).encode(), "1700000000"
+        return c.post("/api/discord/interactions", content=body,
+                      headers={"X-Signature-Ed25519": key.sign(ts.encode() + body).hex(), "X-Signature-Timestamp": ts,
+                               "Content-Type": "application/json"})
+
+    rid = c.post("/api/owner/requests", headers=cafs["1호관"]["auth"], json={"kind": "bug", "content": "로그인이 풀려요"}).json()["id"]
+    r = send({"type": 3, "data": {"custom_id": f"rq:{rid}:doing"}, "member": {"user": {"global_name": "문호"}}}).json()
+    assert r["type"] == 7 and r["data"]["embeds"][0]["title"] == "🏪 1호관 요청 · 오류"
+    assert r["data"]["embeds"][0]["fields"][-1]["value"] == "🔧 처리 중 · 문호"
+    assert [b["disabled"] for b in r["data"]["components"][0]["components"]] == [False, True, False]
+    assert c.get("/api/owner/requests", headers=cafs["1호관"]["auth"]).json()[0]["status"] == "doing"
+    assert sheet.tabs["식당서비스의견"][0][7] == "처리 중"
+    assert send({"type": 3, "data": {"custom_id": f"rq:{rid}:accepted"}}).json()["type"] == 4  # 의견용 상태는 요청에 못 쓴다
+    assert send({"type": 3, "data": {"custom_id": "rq:99999:done"}}).json()["data"]["content"] == "없는 요청이에요."
