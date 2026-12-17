@@ -512,6 +512,34 @@ def test_menu_parse(ctx, ai, one_without_simple):
     assert [t for _, t in ai.calls[-1][0]] == ["image/jpeg", "image/png"]
 
 
+def test_menu_parse_keeps_log(ctx, ai, fake_s3, monkeypatch):
+    """들어온 사진·글과 AI 초안을 S3 parse-logs/ 에 남긴다. 저장이 안 돼도 초안은 그대로 돌려준다."""
+    c, cafs = ctx
+    one = cafs["1호관"]
+    saved = {}
+    monkeypatch.setattr("app.owner.put_photo", lambda key, data, ct: saved.setdefault(key, (data, ct)))
+    ai.answer = ai_module._Draft(meals=[{"date": "2026-12-14", "meal_type": "lunch", "names": ["제육볶음"]}])
+
+    assert c.post("/api/owner/menus/parse", files=[("image", ("a.jpg", JPG)), ("image", ("b.png", PNG))],
+                  headers=one["auth"]).status_code == 200
+    keys = sorted(saved)
+    assert all(k.startswith(f"parse-logs/{one['id']}/") for k in keys)
+    assert [k.rsplit("/", 1)[1] for k in keys] == ["1.jpg", "2.png", "draft.json"]
+    assert saved[keys[0]] == (JPG, "image/jpeg")
+    draft = json.loads(saved[keys[2]][0])
+    assert draft["text"] is None and draft["items"] == [{"date": "2026-12-14", "meal_type": "lunch", "name": "제육볶음"}]
+
+    saved.clear()
+    assert c.post("/api/owner/menus/parse", data={"text": "월 점심 제육볶음"}, headers=one["auth"]).status_code == 200
+    (key,) = saved
+    assert json.loads(saved[key][0])["text"] == "월 점심 제육볶음"
+
+    def broken(*_):
+        raise RuntimeError("S3 down")
+    monkeypatch.setattr("app.owner.put_photo", broken)
+    assert c.post("/api/owner/menus/parse", data={"text": "x"}, headers=one["auth"]).status_code == 200
+
+
 def test_menu_parse_rules(ctx, ai):
     c, cafs = ctx
     one = cafs["1호관"]["auth"]
