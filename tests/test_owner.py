@@ -540,6 +540,23 @@ def test_menu_parse_keeps_log(ctx, ai, fake_s3, monkeypatch):
     assert c.post("/api/owner/menus/parse", data={"text": "x"}, headers=one["auth"]).status_code == 200
 
 
+def test_menu_parse_baekdu_sheet_rules(ctx, ai):
+    """백두관 주간 메뉴표(점심-중식·일품, 저녁-코너, 요일·인원 칸, 비고)를 읽는 규칙은 백두관에만 준다."""
+    c, cafs = ctx
+    ai.answer = ai_module._Draft(meals=[
+        {"date": "2026-12-18", "meal_type": "lunch", "names": ["흑미밥", "초당순두부"]},
+        {"date": "2026-12-18", "meal_type": "lunch2", "names": [], "note": "운영안함"},
+    ])
+    r = c.post("/api/owner/menus/parse", files={"image": ("m.jpg", JPG)}, headers=cafs["백두관"]["auth"])
+    assert r.status_code == 200
+    assert r.json()["notes"] == [{"date": "2026-12-18", "meal_type": "lunch2", "note": "운영안함"}]
+    prompt = ai.calls[-1][1]
+    assert "일품은 lunch2" in prompt and "'코너'는 dinner" in prompt and "예상 인원" in prompt and "'비고'" in prompt
+
+    c.post("/api/owner/menus/parse", data={"text": "점심 제육"}, headers=cafs["6호관"]["auth"])
+    assert "예상 인원" not in ai.calls[-1][1]  # 다른 식당에는 주지 않는다
+
+
 def test_menu_parse_rules(ctx, ai):
     c, cafs = ctx
     one = cafs["1호관"]["auth"]
