@@ -1,6 +1,8 @@
 """식당용 API (/api/owner/...). 로그인하면 토큰을 주고, 나머지는 그 토큰으로 식당을 확인한다."""
 import hashlib
 import hmac
+import json
+import logging
 import os
 import secrets
 import time
@@ -250,14 +252,32 @@ def parse_menus(tasks: BackgroundTasks, image: list[UploadFile] | None = File(No
     if image:
         if len(image) > MAX_PARSE_IMAGES:
             raise HTTPException(400, f"사진은 한 번에 {MAX_PARSE_IMAGES}장까지 올릴 수 있습니다.")
-        source = [(data, content_type) for data, _, content_type in map(read_image, image)]
+        images = [read_image(i) for i in image]
+        source = [(data, content_type) for data, _, content_type in images]
     else:
-        source = text
+        images, source = [], text
     items, notes = ai.parse_menu(source, cafeteria["meal_types"], today())
+    # 메뉴가 엉뚱한 끼니로 들어갔을 때 원인을 찾을 수 있게 들어온 사진·글과 초안을 남긴다
+    tasks.add_task(save_parse_log, cafeteria["id"], images, text if not images else None, items, notes)
     # 사장님이 초안을 확인하는 동안 번역을 미리 해 둔다
     tasks.add_task(i18n.ensure, [i.name for i in items], "menu")
     tasks.add_task(i18n.ensure, [n.note for n in notes], "text")
     return {"items": items, "notes": notes}
+
+
+def save_parse_log(cafeteria_id: int, images: list[tuple[bytes, str, str]], text: str | None,
+                   items: list[ai.DraftItem], notes: list[ai.DraftNote]) -> None:
+    """메뉴판 읽기에 들어온 사진·글과 AI 초안을 S3 parse-logs/식당/날짜/ 아래에 남긴다.
+    공개 읽기는 photos/만이라 여기는 학생에게 보이지 않는다. 실패해도 사장님 화면에는 영향이 없다."""
+    folder = f"parse-logs/{cafeteria_id}/{today().isoformat()}/{int(time.time())}-{secrets.token_hex(3)}"
+    draft = {"text": text, "items": [i.model_dump(mode="json") for i in items],
+             "notes": [n.model_dump(mode="json") for n in notes]}
+    try:
+        for n, (data, ext, content_type) in enumerate(images, 1):
+            put_photo(f"{folder}/{n}.{ext}", data, content_type)
+        put_photo(f"{folder}/draft.json", json.dumps(draft, ensure_ascii=False, indent=1).encode(), "application/json")
+    except Exception:
+        logging.exception("메뉴판 읽기 기록을 남기지 못했습니다: %s", folder)
 
 
 # 사진 주소는 한 번 정하면 내용이 바뀌지 않으므로(새 사진은 늘 새 이름) 브라우저가 1년 동안 다시 받지 않게 한다.
