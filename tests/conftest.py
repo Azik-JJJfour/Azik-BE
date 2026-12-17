@@ -48,7 +48,7 @@ def translator(monkeypatch):
 @pytest.fixture(autouse=True)
 def sheet(monkeypatch):
     """테스트에서는 진짜 구글 시트 대신 sheet.tabs[탭 이름](2행부터의 줄 목록)을 쓴다. sheet.down이면 연결 실패."""
-    sheet = SimpleNamespace(tabs={tab: [] for tab in sheets.TABS.values()}, down=False, params=None)
+    sheet = SimpleNamespace(tabs={tab: [] for tab in [*sheets.TABS.values(), sheets.REQUEST_TAB]}, down=False, params=None)
 
     def reply(data=None):
         if sheet.down:
