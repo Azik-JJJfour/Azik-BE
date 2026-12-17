@@ -605,6 +605,22 @@ def test_chat_daily_total_blocks_new_ids(ctx, ai, monkeypatch):
     assert ai.calls == []
 
 
+def test_chat_forgets_records_after_a_week(ctx, ai):
+    c, _ = ctx
+    ai.answer = ai_module._ChatAnswer(evidence=[], reply="네")
+    old, recent = today() - timedelta(days=8), today() - timedelta(days=7)
+    with connect() as conn:
+        conn.execute("DELETE FROM chat_usage")
+        conn.execute("DELETE FROM chat_log")
+        conn.execute("INSERT INTO chat_usage VALUES ('old', %s, 1), ('recent', %s, 1)", (old, recent))
+        conn.execute("INSERT INTO chat_log (at) VALUES (now() - interval '8 days'), (now() - interval '6 days')")
+    assert c.post("/api/chat", json={"message": "x"}, headers={"X-Client-Id": "00000000-0000-4000-8000-000000000009"}).status_code == 200
+    with connect() as conn:
+        assert [r["client_id"] for r in conn.execute("SELECT client_id FROM chat_usage ORDER BY client_id")] == [
+            "00000000-0000-4000-8000-000000000009", "recent"]  # 7일 지난 것만 지운다
+        assert conn.execute("SELECT count(*) AS n FROM chat_log").fetchone()["n"] == 2  # 6일 전 + 방금
+
+
 # ---------- 챗봇 봇 확인 ----------
 
 @pytest.fixture
