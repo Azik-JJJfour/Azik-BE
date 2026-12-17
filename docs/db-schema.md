@@ -187,6 +187,8 @@ erDiagram
 | created_at | timestamptz | NOT NULL, 기본 now() | |
 | reviewed_at | timestamptz | NULL 허용 | 서버가 시트에서 보류/반영 결정을 읽어온 시각 |
 | shown_at | timestamptz | NULL 허용 | 반영된 의견이 식당 화면에 처음 보인 시각. 이 날짜가 지나면 식당 화면에서 빠진다 |
+| sheet_stale | boolean | NOT NULL, 기본 false | 디스코드 버튼으로 바꾼 상태를 시트에 아직 못 썼으면 true. 동기화가 시트의 옛 값으로 되돌리지 않고 시트를 DB에 맞춘다 (`owner_requests`에도 있음) |
+| sheet_written_at | timestamptz | NULL 허용 | 버튼으로 바꾼 상태를 시트에 쓴 시각. 그보다 먼저 읽어 둔 시트 값으로는 DB를 바꾸지 않는다 (`owner_requests`에도 있음) |
 
 - CHECK: `kind = 'cafeteria'`이면 `cafeteria_id`가 반드시 있어야 한다
 - 욕설·인신공격은 저장할 때 바로 `blocked`로 적는다 (지우지 않고 기록은 남김)

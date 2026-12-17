@@ -163,17 +163,18 @@ async def interactions(request: Request, tasks: BackgroundTasks, db=DB):
     user = (data.get("member") or {}).get("user") or data.get("user") or {}
     by = user.get("global_name") or user.get("username") or "누군가"
     if prefix == "rq":
-        db.execute("UPDATE owner_requests SET status = %s, handled_at = now() WHERE id = %s", (status, int(fid)))
+        db.execute("UPDATE owner_requests SET status = %s, handled_at = now(), sheet_stale = true WHERE id = %s", (status, int(fid)))
         r = db.execute(f"{sheets.REQUEST_ROW_SQL} WHERE r.id = %s", (int(fid),)).fetchone()
         if not r:
             return {"type": 4, "data": {"content": "없는 요청이에요.", "flags": 64}}
         tasks.add_task(sheets.set_request_status, r["id"], status)
         return {"type": 7, "data": {"content": "", "embeds": [request_embed(r, by)], "components": request_buttons(r), "allowed_mentions": {"parse": []}}}
-    db.execute("UPDATE feedbacks SET status = %s, reviewed_at = now() WHERE id = %s", (status, int(fid)))
+    # sheet_stale: 시트에 쓰기 전까지 시트 동기화가 이 상태를 시트의 옛 값으로 되돌리지 않게 한다
+    db.execute("UPDATE feedbacks SET status = %s, reviewed_at = now(), sheet_stale = true WHERE id = %s", (status, int(fid)))
     f = db.execute(f"{sheets.ROW_SQL} WHERE f.id = %s", (int(fid),)).fetchone()
     if not f:
         return {"type": 4, "data": {"content": "없는 의견이에요.", "flags": 64}}
-    # 시트는 식당 화면을 열 때 DB로 옮겨지는 원본이라 같이 바꾼다 (안 바꾸면 다음 동기화 때 되돌아간다). 디스코드는 3초 안에 답을 받아야 해서 답한 뒤에 쓴다
+    # 시트도 같이 바꾼다. 디스코드는 3초 안에 답을 받아야 해서 답한 뒤에 쓰고, 실패하면 다음 동기화 때 다시 쓴다
     tasks.add_task(sheets.set_status, f["id"], status, f["kind"])
     # 7: 버튼이 달린 그 메시지를 고친다
     # content 는 비운다 (카드 이전의 글자 알림도 카드로 바뀐다)

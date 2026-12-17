@@ -182,7 +182,7 @@ def _add_translations(db, lang, days, items, sold_outs, notices, notes, tasks):
     _ask_later(tasks, tr)
 
 
-# 로그인이 없어 사람마다 정확히 셀 수 없으므로, 서비스 전체의 하루 한도로 제미나이 요금과 도배를 막는다
+# 로그인이 없어 사람마다 정확히 셀 수 없으므로, 서비스 전체의 하루 한도로 AI 요금과 도배를 막는다
 FEEDBACK_TOTAL_PER_DAY = int(os.environ.get("FEEDBACK_TOTAL_PER_DAY", "300"))  # web, mcp 각각
 CHAT_TOTAL_PER_DAY = int(os.environ.get("CHAT_TOTAL_PER_DAY", "500"))
 
@@ -208,7 +208,8 @@ def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
     sent = db.execute("SELECT count(*) AS n FROM feedbacks WHERE source = %s AND created_at >= current_date", (body.source,)).fetchone()["n"]
     if sent >= FEEDBACK_TOTAL_PER_DAY:
         raise HTTPException(429, "오늘은 의견을 더 받을 수 없어요. 내일 다시 보내 주세요.")
-    # 욕설·인신공격이면 blocked로 기록만 남긴다. 제미나이가 응답하지 않으면 pending (사람이 시트에서 한 번 더 본다)
+    db.commit()  # AI 판단을 기다리는 동안(최대 수십 초) 트랜잭션을 열어 두지 않는다
+    # 욕설·인신공격이면 blocked로 기록만 남긴다. AI가 응답하지 않으면 pending (사람이 시트에서 한 번 더 본다)
     status = "blocked" if ai.is_abusive(body.content) else "pending"
     row = db.execute(
         """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status)
@@ -293,25 +294,34 @@ def chat(body: Chat, tasks: BackgroundTasks, x_client_id: UUID = Header(), db=DB
         if rushed and not _is_human(body.turnstile_token):
             return JSONResponse({"detail": "사람인지 확인이 필요해요. 다시 물어봐 주세요.", "turnstile_site_key": TURNSTILE_SITE_KEY},
                                 status_code=403)
+    day = today()
     # 횟수를 먼저 1 올린다. 이미 다 썼으면 줄이 돌아오지 않는다 (동시에 와도 DB가 줄 세움)
     used = db.execute(
         """INSERT INTO chat_usage (client_id, date, count) VALUES (%s, %s, 1)
            ON CONFLICT (client_id, date) DO UPDATE SET count = chat_usage.count + 1 WHERE chat_usage.count < %s
            RETURNING count""",
-        (str(x_client_id), today(), CHAT_PER_DAY),
+        (str(x_client_id), day, CHAT_PER_DAY),
     ).fetchone()
     if not used:
         return JSONResponse({"detail": "오늘 질문 횟수를 다 썼어요.", "guide_url": "/claude-guide"}, status_code=429)
-    db.execute("INSERT INTO chat_log DEFAULT VALUES")
-    start = today()
+    logged_at = db.execute("INSERT INTO chat_log DEFAULT VALUES RETURNING at").fetchone()["at"]
     # 다른 언어로 물으면 메뉴·안내 번역(*_tr, description)도 같이 넘겨 그 이름으로 답하게 한다.
     # 화면이 한국어여도 영어로 물으면 영어 번역을 넘긴다 (질문 글자로 언어를 짐작한다)
     asked = i18n.guess_lang(body.message)
     names = None if asked == "ko" else asked or body.lang
-    menus = get_menus(tasks=tasks, day=None, start=start, end=start + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None,
+    menus = get_menus(tasks=tasks, day=None, start=day, end=day + timedelta(days=CHAT_DAYS - 1), cafeteria_id=None, meal_type=None,
                       lang=names, db=db)
     days = [{**d, "weekday": "월화수목금토일"[date.fromisoformat(str(d["date"])).weekday()]} for d in menus["days"]]
-    context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(tasks=tasks, lang=names, db=db), "days": days}),
+    context = json.dumps(_for_chat({"today": day, "cafeterias": list_cafeterias(tasks=tasks, lang=names, db=db), "days": days}),
                          ensure_ascii=False, default=str)
-    # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수와 기록도 되돌려진다
-    return {"reply": ai.chat(body.message, context, body.lang, names), "remaining": CHAT_PER_DAY - used["count"]}
+    # AI 답을 기다리는 동안(최대 수십 초) 횟수 줄을 잠가 두지 않게 먼저 저장한다. 잠가 두면 같은 브라우저의 다음 질문이 줄 서서 기다린다
+    db.commit()
+    try:
+        reply = ai.chat(body.message, context, body.lang, names)
+    except Exception:
+        # AI가 답하지 않으면 올린 횟수와 기록을 되돌린다 (학생 잘못이 아니라서). 답이 끊겨 읽지 못한 오류 등도 같다
+        db.execute("UPDATE chat_usage SET count = count - 1 WHERE client_id = %s AND date = %s", (str(x_client_id), day))
+        db.execute("DELETE FROM chat_log WHERE ctid = (SELECT ctid FROM chat_log WHERE at = %s LIMIT 1)", (logged_at,))
+        db.commit()  # 아래 예외로 되돌려지지 않게 먼저 저장
+        raise
+    return {"reply": reply, "remaining": CHAT_PER_DAY - used["count"]}
