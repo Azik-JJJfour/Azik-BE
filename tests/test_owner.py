@@ -630,7 +630,7 @@ def test_chat_does_not_lock_while_ai_thinks(ctx, monkeypatch):
     AI가 실패하면 올린 횟수와 기록은 되돌린다."""
     c, _ = ctx
     me = "00000000-0000-4000-8000-0000000000aa"
-    seen, fail = [], [False]
+    seen, fail = [], [None]
 
     def fake_chat(message, context, lang=None, names=None):
         with connect() as other:  # 다른 요청처럼 그 줄을 바로 잡아 본다. 잠겨 있으면 NOWAIT라 바로 실패한다
@@ -638,7 +638,7 @@ def test_chat_does_not_lock_while_ai_thinks(ctx, monkeypatch):
                                       (me, today())).fetchone())
             seen.append(other.execute("SELECT count(*) AS n FROM chat_log").fetchone()["n"])
         if fail[0]:
-            raise main.HTTPException(503, "AI가 잠시 응답하지 않아요.")
+            raise fail[0]
         return "네"
 
     monkeypatch.setattr(ai_module, "chat", fake_chat)
@@ -647,8 +647,11 @@ def test_chat_does_not_lock_while_ai_thinks(ctx, monkeypatch):
     ask = lambda: c.post("/api/chat", json={"message": "x"}, headers={"X-Client-Id": me})
     assert ask().json() == {"reply": "네", "remaining": 1}
     assert seen == [{"count": 1}, 1]  # 이미 저장돼 있고 잠겨 있지 않다
-    fail[0] = True
+    fail[0] = main.HTTPException(503, "AI가 잠시 응답하지 않아요.")
     assert ask().status_code == 503
+    fail[0] = ValueError("AI 답이 중간에 끊겨 읽지 못함")  # 503으로 바뀌지 않는 오류도 되돌린다
+    with pytest.raises(ValueError):
+        ask()
     with connect() as conn:
         assert conn.execute("SELECT count FROM chat_usage WHERE client_id = %s", (me,)).fetchone()["count"] == 1
         assert conn.execute("SELECT count(*) AS n FROM chat_log").fetchone()["n"] == 1

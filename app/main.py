@@ -318,8 +318,8 @@ def chat(body: Chat, tasks: BackgroundTasks, x_client_id: UUID = Header(), db=DB
     db.commit()
     try:
         reply = ai.chat(body.message, context, body.lang, names)
-    except HTTPException:
-        # AI가 답하지 않으면 올린 횟수와 기록을 되돌린다 (학생 잘못이 아니라서)
+    except Exception:
+        # AI가 답하지 않으면 올린 횟수와 기록을 되돌린다 (학생 잘못이 아니라서). 답이 끊겨 읽지 못한 오류 등도 같다
         db.execute("UPDATE chat_usage SET count = count - 1 WHERE client_id = %s AND date = %s", (str(x_client_id), day))
         db.execute("DELETE FROM chat_log WHERE ctid = (SELECT ctid FROM chat_log WHERE at = %s LIMIT 1)", (logged_at,))
         db.commit()  # 아래 예외로 되돌려지지 않게 먼저 저장
