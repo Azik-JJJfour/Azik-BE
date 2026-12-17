@@ -29,7 +29,7 @@ def ai(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def translator(monkeypatch):
-    """테스트에서는 진짜 AI 대신 정해진 모양으로 번역한다 ("떡갈비" → "en:떡갈비"). down이면 AI가 응답하지 않는 상황."""
+    """테스트에서는 진짜 AI 대신 정해진 모양으로 번역한다 ("떡갈비" → "en:떡갈비"). '…밥'·김치·깍두기는 기본 반찬. down이면 AI가 응답하지 않는 상황."""
     tr = SimpleNamespace(calls=[], down=False)
 
     def fake_translate(texts, kind):
@@ -39,7 +39,8 @@ def translator(monkeypatch):
         desc = (lambda lang, t: f"{lang} desc:{t}") if kind == "menu" else (lambda lang, t: None)
         return [ai_module.Translation(ko=t, en=f"en:{t}", zh=f"zh:{t}", ja=f"ja:{t}",
                                       desc_en=desc("en", t), desc_zh=desc("zh", t), desc_ja=desc("ja", t),
-                                      roman=f"roman:{t}" if kind == "menu" else None) for t in texts]
+                                      roman=f"roman:{t}" if kind == "menu" else None,
+                                      basic=(t.endswith("밥") or "김치" == t or t == "깍두기") if kind == "menu" else None) for t in texts]
 
     monkeypatch.setattr(ai_module, "translate", fake_translate)
     return tr

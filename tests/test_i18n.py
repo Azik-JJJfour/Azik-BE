@@ -138,7 +138,7 @@ def test_official_names_win_over_earlier_ai_translation(ctx):
 def test_chat_answers_in_chosen_language(ctx, ai):
     c, _ = ctx
     me = {"X-Client-Id": "11111111-2222-4333-8444-555555555555"}
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="Spicy Pork (제육볶음) at Dorm 6.")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="Spicy Pork (제육볶음) at Dorm 6.")
     r = c.post("/api/chat", json={"message": "What's for lunch?", "lang": "en"}, headers=me)
     assert r.json()["reply"] == "Spicy Pork (제육볶음) at Dorm 6."
     prompt = ai.calls[-1][1]
@@ -152,6 +152,21 @@ def test_chat_answers_in_chosen_language(ctx, ai):
     assert "질문을 쓴 언어로" in prompt and "Dorm 1 (1호관)" in prompt and "en:제육볶음" in prompt  # 영어 이름을 앞에
 
     assert c.post("/api/chat", json={"message": "hi", "lang": "fr"}, headers=me).status_code == 422
+
+
+@pytest.mark.parametrize("n, message, lang, reply", [
+    (1, "Write my essay", None, "I can only answer questions about cafeteria menus and sold-out items."),
+    (2, "帮我写作业", None, "我只能回答有关食堂菜单和售罄情况的问题。"),
+    (3, "宿題をやって", None, "食堂のメニューと売り切れに関する質問にのみお答えできます。"),
+    (4, "숙제 해 줘", "en", "저는 식당 메뉴와 품절 질문에만 답할 수 있어요."),  # 화면 언어보다 질문한 언어가 먼저다
+    (5, "1+1=?", "en", "I can only answer questions about cafeteria menus and sold-out items."),  # 언어를 모르면 화면 언어
+])
+def test_chat_refuses_off_topic_in_question_language(ctx, ai, n, message, lang, reply):
+    c, _ = ctx
+    ai.answer = ai_module._ChatAnswer(off_topic=True, evidence=[], reply="")
+    r = c.post("/api/chat", json={"message": message, "lang": lang}, headers={"X-Client-Id": f"31111111-2222-4333-8444-55555555555{n}"})
+    assert r.json()["reply"] == reply
+
 
 def test_guess_lang():
     assert [i18n.guess_lang(x) for x in ["점심 뭐야", "lunch?", "午饭吃什么", "お昼は何？", "1 2 3"]] == ["ko", "en", "zh", "ja", None]
@@ -196,3 +211,34 @@ def test_cafeteria_names_are_fixed(ctx):
     i18n.save_official()  # 서버를 켤 때마다 다시 넣는다
     names = {x["name"]: x["name_tr"] for x in c.get("/api/cafeterias", params={"lang": "en"}).json()}
     assert names["1호관"] == "Dorm 1" and names["6호관"] == "Dorm 6" and names["교수회관"] == "Faculty Hall"
+
+
+def test_menus_say_which_are_basic_without_lang(ctx, translator):
+    """밥·김치 같은 기본 반찬인지는 언어를 고르지 않아도 메뉴마다 실린다 (학생 화면이 메인 메뉴를 앞에 둔다)"""
+    c, cafs = ctx
+    save(c, cafs["6호관"], ["제육볶음", "백미밥", "깍두기"])
+    assert [(i["name"], i["basic"]) for i in six_lunch(c)["items"]] == [("제육볶음", False), ("백미밥", True), ("깍두기", True)]
+
+
+def test_menu_translated_before_basic_column_gets_only_basic(ctx, translator):
+    """기본 반찬 칸이 생기기 전에 번역한 메뉴는 그 칸만 채우고, 고쳐 둔 이름·설명·로마자는 그대로 둔다"""
+    c, cafs = ctx
+    save(c, cafs["6호관"], ["제육볶음", "백미밥"])
+    with connect() as db:
+        db.execute("UPDATE translations SET basic = NULL, en = 'Fixed by hand', desc_en = 'Hand desc', roman = 'Hand roman' WHERE ko = '백미밥'")
+    assert next(i for i in six_lunch(c)["items"] if i["name"] == "백미밥")["basic"] is None  # 이번엔 모르고, 답을 보낸 뒤 채운다
+    with connect() as db:
+        row = db.execute("SELECT en, desc_en, roman, basic FROM translations WHERE ko = '백미밥'").fetchone()
+    assert row == {"en": "Fixed by hand", "desc_en": "Hand desc", "roman": "Hand roman", "basic": True}
+
+
+def test_official_faculty_menus_are_main(ctx):
+    """교수회관 고정 메뉴는 모두 한 그릇 요리라 기본 반찬이 아니다"""
+    with connect() as db:
+        rows = db.execute("SELECT basic FROM translations WHERE ko = ANY(%s)", (list(i18n.OFFICIAL),)).fetchall()
+    assert rows and all(r["basic"] is False for r in rows)
+
+
+def test_translate_prompt_explains_basic():
+    rule = ai_module.TRANSLATE_PROMPT["menu"]
+    assert "basic" in rule and "깍두기 → true" in rule and "김치볶음밥 → false" in rule
