@@ -1,4 +1,5 @@
 """새 의견을 디스코드 채널에 알리고, 메시지의 버튼(반영·보류·차단)으로 바로 처리하게 한다. 운영진이 시트를 열지 않아도 된다.
+식당(사장님) 요청도 같은 채널에 '🏪 6호관 요청' 카드로 올리고, 버튼(접수·처리 중·완료)으로 처리한다.
 
 - 봇으로 보낸다: DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID 가 있으면 버튼을 단 메시지를 봇이 올린다.
 - 버튼을 누르면 디스코드가 /api/discord/interactions 로 알려 준다. DISCORD_PUBLIC_KEY 로 디스코드가 보낸 요청인지 서명을 확인한다.
@@ -33,6 +34,11 @@ MARKS = {"pending": "⏳ 대기", "accepted": "✅ 반영", "held": "⏸️ 보�
 
 
 COLORS = {"pending": 0xF5A623, "accepted": 0x2EA043, "held": 0x8B949E, "blocked": 0xDA3633}  # 카드 왼쪽 띠 색
+
+# 식당 요청 카드의 버튼과 상태 표시
+REQUEST_BUTTONS = [("open", "접수", 2), ("doing", "처리 중", 1), ("done", "완료", 3)]
+REQUEST_MARKS = {"open": "📥 접수", "doing": "🔧 처리 중", "done": "✅ 완료"}
+REQUEST_COLORS = {"open": 0xF5A623, "doing": 0x3B82F6, "done": 0x2EA043}
 # 식당 평가 글의 한 줄: '메뉴 이름: 좋아요' / '메뉴 이름: 아쉬워요, 짜요, 기타: 너무 식음'
 VOTE = re.compile(r"^(.+?): (좋아요|아쉬워요)(?:, (.+))?$")
 EXTRA = ("먹고 싶은 메뉴", "한 줄 의견")
@@ -73,12 +79,31 @@ def embed(f, by: str | None = None) -> dict:
     return card
 
 
-def buttons(f):
+def buttons(f, prefix="fb", choices=BUTTONS):
     """지금 상태 버튼은 눌린 것처럼 막아 둔다. 다른 버튼으로 언제든 다시 바꿀 수 있다"""
     return [{"type": 1, "components": [
-        {"type": 2, "style": style, "label": label, "custom_id": f"fb:{f['id']}:{status}", "disabled": f["status"] == status}
-        for status, label, style in BUTTONS
+        {"type": 2, "style": style, "label": label, "custom_id": f"{prefix}:{f['id']}:{status}", "disabled": f["status"] == status}
+        for status, label, style in choices
     ]}]
+
+
+def request_embed(r, by: str | None = None) -> dict:
+    """식당 요청 한 건을 디스코드 카드로: '🏪 6호관 요청 · 오류' · 내용 · 상태"""
+    card = {
+        "title": f"🏪 {r['cafeteria']} 요청 · {sheets.REQUEST_KINDS[r['kind']]}",
+        "description": _cut(r["content"], 4000),
+        "color": REQUEST_COLORS[r["status"]],
+        "fields": [{"name": "상태", "value": REQUEST_MARKS[r["status"]] + (f" · {by}" if by else ""), "inline": False}],
+        "footer": {"text": f"요청 #{r['id']} · 식당웹"},
+        "timestamp": r["created_at"].isoformat(),
+    }
+    if sheet := os.environ.get("GOOGLE_SHEET_ID"):
+        card["url"] = f"https://docs.google.com/spreadsheets/d/{sheet}"
+    return card
+
+
+def request_buttons(r):
+    return buttons(r, "rq", REQUEST_BUTTONS)
 
 
 def _post(url, payload, headers=None):
@@ -87,14 +112,23 @@ def _post(url, payload, headers=None):
 
 
 def notify(f):
-    if not f:
-        return
-    # 학생 글에 @everyone, @사람 이름이 있어도 아무도 부르지 않는다
-    payload = {"embeds": [embed(f)], "allowed_mentions": {"parse": []}}
+    if f:
+        _send(embed(f), buttons(f))
+
+
+def notify_request(r):
+    """식당 요청을 학생 의견과 같은 채널에 알린다"""
+    if r:
+        _send(request_embed(r), request_buttons(r))
+
+
+def _send(card, components):
+    # 글에 @everyone, @사람 이름이 있어도 아무도 부르지 않는다
+    payload = {"embeds": [card], "allowed_mentions": {"parse": []}}
     token, channel, hook = (os.environ.get(k) for k in ("DISCORD_BOT_TOKEN", "DISCORD_CHANNEL_ID", "DISCORD_FEEDBACK_URL"))
     try:
         if token and channel:
-            _post(f"{API}/channels/{channel}/messages", payload | {"components": buttons(f)}, {"Authorization": f"Bot {token}"})
+            _post(f"{API}/channels/{channel}/messages", payload | {"components": components}, {"Authorization": f"Bot {token}"})
         elif hook:
             _post(hook, payload)
     except Exception:
@@ -122,17 +156,25 @@ async def interactions(request: Request, tasks: BackgroundTasks, db=DB):
     if data["type"] == 1:  # 디스코드가 주소를 확인할 때 보내는 PING
         return {"type": 1}
     custom = data.get("data", {}).get("custom_id", "")
-    _, fid, status = (custom.split(":") + ["", "", ""])[:3]
-    if data["type"] != 3 or not custom.startswith("fb:") or not fid.isdigit() or status not in MARKS:
+    prefix, fid, status = (custom.split(":") + ["", "", ""])[:3]
+    marks = {"fb": MARKS, "rq": REQUEST_MARKS}.get(prefix)  # fb: 학생 의견, rq: 식당 요청
+    if data["type"] != 3 or not marks or not fid.isdigit() or status not in marks:
         return {"type": 4, "data": {"content": "알 수 없는 버튼이에요.", "flags": 64}}
+    user = (data.get("member") or {}).get("user") or data.get("user") or {}
+    by = user.get("global_name") or user.get("username") or "누군가"
+    if prefix == "rq":
+        db.execute("UPDATE owner_requests SET status = %s, handled_at = now() WHERE id = %s", (status, int(fid)))
+        r = db.execute(f"{sheets.REQUEST_ROW_SQL} WHERE r.id = %s", (int(fid),)).fetchone()
+        if not r:
+            return {"type": 4, "data": {"content": "없는 요청이에요.", "flags": 64}}
+        tasks.add_task(sheets.set_request_status, r["id"], status)
+        return {"type": 7, "data": {"content": "", "embeds": [request_embed(r, by)], "components": request_buttons(r), "allowed_mentions": {"parse": []}}}
     db.execute("UPDATE feedbacks SET status = %s, reviewed_at = now() WHERE id = %s", (status, int(fid)))
     f = db.execute(f"{sheets.ROW_SQL} WHERE f.id = %s", (int(fid),)).fetchone()
     if not f:
         return {"type": 4, "data": {"content": "없는 의견이에요.", "flags": 64}}
     # 시트는 식당 화면을 열 때 DB로 옮겨지는 원본이라 같이 바꾼다 (안 바꾸면 다음 동기화 때 되돌아간다). 디스코드는 3초 안에 답을 받아야 해서 답한 뒤에 쓴다
     tasks.add_task(sheets.set_status, f["id"], status, f["kind"])
-    user = (data.get("member") or {}).get("user") or data.get("user") or {}
-    by = user.get("global_name") or user.get("username") or "누군가"
     # 7: 버튼이 달린 그 메시지를 고친다
     # content 는 비운다 (카드 이전의 글자 알림도 카드로 바뀐다)
     return {"type": 7, "data": {"content": "", "embeds": [embed(f, by)], "components": buttons(f), "allowed_mentions": {"parse": []}}}
