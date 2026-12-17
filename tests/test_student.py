@@ -76,7 +76,7 @@ def test_startup_syncs_details(client):
     with TestClient(app):  # 서버를 다시 켠다
         pass
     body = client.get("/api/cafeterias").json()
-    assert body[2]["directions"] == "GS25 편의점 안쪽"
+    assert body[2]["directions"] == "지하 1층, GS25 편의점 안쪽"
     assert body[0]["info"][0] == "외부인 이용 가능"
 
 
@@ -99,8 +99,8 @@ def test_seed_again_fills_details_without_duplicates(client):
         conn.execute("UPDATE cafeterias SET location = NULL, meal_types = '{lunch}'")
         assert seed(conn) == []  # 식당은 다시 만들지 않는다
     body = client.get("/api/cafeterias").json()
-    assert body[1]["location"] == "학생생활관 6호관 F동 지하 1층"
-    assert body[2]["directions"] == "GS25 편의점 안쪽"
+    assert body[1]["location"] == "학생생활관 6호관"
+    assert body[2]["directions"] == "지하 1층, GS25 편의점 안쪽"
     assert "외부인 이용 가능" in body[0]["info"] and body[3]["info"][-1].startswith("방학 중")
     assert len(body[1]["meal_hours"]) == 5
     # 나중에 더한 끼니(1호관 간편식)도 이미 있는 식당에 들어간다
