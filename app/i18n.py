@@ -100,11 +100,12 @@ def save_official() -> None:
             )
         for ko, (en, zh, ja, d_en, d_zh, d_ja, roman) in OFFICIAL.items():
             db.execute(
-                """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman, desc_v)
-                   VALUES (%s, 'menu', %s, %s, %s, %s, %s, %s, %s, %s)
+                # 교수회관 메뉴는 모두 한 그릇 요리라 기본 반찬이 아니다 (basic = false)
+                """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman, desc_v, basic)
+                   VALUES (%s, 'menu', %s, %s, %s, %s, %s, %s, %s, %s, false)
                    ON CONFLICT (ko) DO UPDATE SET kind = 'menu', en = EXCLUDED.en, zh = EXCLUDED.zh, ja = EXCLUDED.ja,
                      desc_en = EXCLUDED.desc_en, desc_zh = EXCLUDED.desc_zh, desc_ja = EXCLUDED.desc_ja,
-                     roman = EXCLUDED.roman, desc_v = EXCLUDED.desc_v""",
+                     roman = EXCLUDED.roman, desc_v = EXCLUDED.desc_v, basic = false""",
                 (ko, en, zh, ja, d_en, d_zh, d_ja, roman, DESC_V),
             )
 
@@ -119,9 +120,9 @@ def ensure(texts: Iterable[str | None], kind: Kind) -> None:
     if not wanted:
         return
     with connect() as db:
-        # 메뉴는 로마자와 지금 규칙의 설명까지 있어야 다 된 것이다 (모자란 것만 다시 채운다)
+        # 메뉴는 로마자, 지금 규칙의 설명, 기본 반찬 여부까지 있어야 다 된 것이다 (모자란 것만 다시 채운다)
         if kind == "menu":
-            rows = db.execute("SELECT ko FROM translations WHERE ko = ANY(%s) AND roman IS NOT NULL AND desc_v >= %s",
+            rows = db.execute("SELECT ko FROM translations WHERE ko = ANY(%s) AND roman IS NOT NULL AND desc_v >= %s AND basic IS NOT NULL",
                               (list(wanted), DESC_V))
         else:
             rows = db.execute("SELECT ko FROM translations WHERE ko = ANY(%s)", (list(wanted),))
@@ -140,17 +141,25 @@ def ensure(texts: Iterable[str | None], kind: Kind) -> None:
             with connect() as db:
                 for t in rows:
                     db.execute(
-                        # 이미 있는 줄은 고친 번역일 수 있어서 이름은 그대로 두고, 비어 있는 로마자와 예전 규칙의 설명·로마자만 채운다
-                        """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman, desc_v)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        # 이미 있는 줄은 고친 번역일 수 있어서 이름은 그대로 두고, 비어 있는 로마자와 예전 규칙의 설명·로마자,
+                        # 비어 있는 기본 반찬 여부만 채운다 (기본 반찬만 비었으면 설명·로마자는 그대로)
+                        """INSERT INTO translations (ko, kind, en, zh, ja, desc_en, desc_zh, desc_ja, roman, desc_v, basic)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                            ON CONFLICT (ko) DO UPDATE SET
                              roman = CASE WHEN translations.desc_v < EXCLUDED.desc_v THEN EXCLUDED.roman
                                           ELSE COALESCE(translations.roman, EXCLUDED.roman) END,
-                             desc_en = EXCLUDED.desc_en, desc_zh = EXCLUDED.desc_zh, desc_ja = EXCLUDED.desc_ja,
-                             desc_v = EXCLUDED.desc_v
-                           WHERE EXCLUDED.kind = 'menu' AND (translations.roman IS NULL OR translations.desc_v < EXCLUDED.desc_v)""",
+                             desc_en = CASE WHEN translations.roman IS NULL OR translations.desc_v < EXCLUDED.desc_v
+                                            THEN EXCLUDED.desc_en ELSE translations.desc_en END,
+                             desc_zh = CASE WHEN translations.roman IS NULL OR translations.desc_v < EXCLUDED.desc_v
+                                            THEN EXCLUDED.desc_zh ELSE translations.desc_zh END,
+                             desc_ja = CASE WHEN translations.roman IS NULL OR translations.desc_v < EXCLUDED.desc_v
+                                            THEN EXCLUDED.desc_ja ELSE translations.desc_ja END,
+                             desc_v = GREATEST(translations.desc_v, EXCLUDED.desc_v),
+                             basic = COALESCE(translations.basic, EXCLUDED.basic)
+                           WHERE EXCLUDED.kind = 'menu'
+                             AND (translations.roman IS NULL OR translations.desc_v < EXCLUDED.desc_v OR translations.basic IS NULL)""",
                         (t.ko, kind, t.en, t.zh, t.ja,
-                         *((t.desc_en, t.desc_zh, t.desc_ja, t.roman, DESC_V) if kind == "menu" else (None, None, None, None, 1))),
+                         *((t.desc_en, t.desc_zh, t.desc_ja, t.roman, DESC_V, t.basic) if kind == "menu" else (None, None, None, None, 1, None))),
                     )
     finally:
         _pending.difference_update(todo)
@@ -164,7 +173,7 @@ class Lookup:
         self.lang = lang
         self.texts = {kind: _clean(ts) for kind, ts in texts.items()}
         every = set().union(*self.texts.values())
-        rows = db.execute(f"SELECT ko, {lang} AS name, desc_{lang} AS description, roman, desc_v FROM translations WHERE ko = ANY(%s)",
+        rows = db.execute(f"SELECT ko, {lang} AS name, desc_{lang} AS description, roman, desc_v, basic FROM translations WHERE ko = ANY(%s)",
                           (list(every),)).fetchall()
         self.found = {r["ko"]: r for r in rows}
 
@@ -182,16 +191,24 @@ class Lookup:
 
     def _stale(self, ko: str) -> bool:
         r = self.found[ko]
-        return r["roman"] is None or r["desc_v"] < DESC_V
+        return r["roman"] is None or r["desc_v"] < DESC_V or r["basic"] is None
 
     def missing(self) -> dict[Kind, list[str]]:
-        """번역이 없는 글. 메뉴는 로마자가 비었거나 설명이 예전 규칙이어도 다시 맡긴다 (ensure가 그것만 채운다)"""
+        """번역이 없는 글. 메뉴는 로마자·기본 반찬 여부가 비었거나 설명이 예전 규칙이어도 다시 맡긴다 (ensure가 그것만 채운다)"""
         out = {}
         for kind, ts in self.texts.items():
             gone = {t for t in ts if t not in self.found or (kind == "menu" and self._stale(t))}
             if gone:
                 out[kind] = sorted(gone)
         return out
+
+
+def basics(db, names: Iterable[str | None]) -> tuple[dict[str, bool], list[str]]:
+    """메뉴 이름별 기본 반찬 여부(언어와 상관없이 학생 화면이 쓴다)와, 아직 정하지 않아 AI에 맡길 이름"""
+    wanted = _clean(names)
+    rows = db.execute("SELECT ko, basic FROM translations WHERE ko = ANY(%s) AND basic IS NOT NULL", (list(wanted),)).fetchall()
+    found = {r["ko"]: r["basic"] for r in rows}
+    return found, sorted(wanted - found.keys())
 
 
 def cafeteria_texts(db) -> list[str]:

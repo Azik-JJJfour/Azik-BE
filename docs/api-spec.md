@@ -79,6 +79,7 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
 
 - 고정 메뉴(교수회관 메뉴)는 그 식당 운영 요일(`open_weekdays`)이면 어느 날짜를 물어도 같은 메뉴가 나온다. 날짜별로 등록한 메뉴 뒤에 붙는다
 - 품절 정보(`sold_out`)는 그 날짜에 품절 기록이 있을 때만 채워진다. 날짜가 바뀌면 자동으로 비어 있다
+- `basic`: 밥·김치·곁들이 국·나물처럼 끼니마다 곁들여 나오는 기본 반찬이면 `true`, 그 끼니를 대표할 만한 요리면 `false`. 식당이 입력하지 않고 메뉴를 번역할 때 AI가 정한다. 아직 정하지 않았으면 `null`(그 응답을 보낸 뒤 정한다). 언어(`lang`)와 상관없이 늘 실린다. 학생 화면은 `false`인 메뉴를 앞에 두고 `true`는 아래로 내린다
 
 ```json
 {
@@ -111,9 +112,10 @@ DB 구조는 [`db-schema.md`](./db-schema.md) 참고.
                   "sold_out": {
                     "at": "2026-12-08T13:13:00+09:00",
                     "substitute": "돈가스"
-                  }
+                  },
+                  "basic": false
                 },
-                { "id": 32, "name": "소고기무국", "corner": null, "fixed": false, "sold_out": null }
+                { "id": 32, "name": "소고기무국", "corner": null, "fixed": false, "sold_out": null, "basic": true }
               ]
             }
           ]
