@@ -503,6 +503,52 @@ def test_owner_feedbacks_days_out_of_range(ctx, days):
     assert c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params={"days": days}).status_code == 422
 
 
+def test_owner_feedbacks_by_period(ctx, add_feedback, sheet):
+    c, cafs = ctx
+    add_feedback("다음 날 새벽", created_at="2026-01-12 00:00+09")
+    add_feedback("마지막 날 밤", created_at="2026-01-11 23:59+09", shown_at="2026-01-20 09:00+09")
+    first = add_feedback("첫날 새벽", created_at="2026-01-05 00:00+09")
+    add_feedback("전날 밤", created_at="2026-01-04 23:59+09")
+    held = add_feedback("보류됨", created_at="2026-01-06 12:00+09", status="held")
+    add_feedback("서비스 건의", created_at="2026-01-06 12:00+09", kind="service")
+    add_feedback("남의 식당", created_at="2026-01-06 12:00+09", cafeteria="1호관")
+
+    def week():
+        r = c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params={"from": "2026-01-05", "to": "2026-01-11"})
+        assert r.status_code == 200
+        return r.json()
+
+    rows = week()
+    assert [(f["content"], f["shown_at"]) for f in rows] == [("첫날 새벽", None), ("마지막 날 밤", "2026-01-20T09:00:00+09:00")]
+    assert set(rows[0]) == {"id", "meal_type", "content", "created_at", "shown_at"}
+    assert shown_at_of(first) is None  # 기간으로 봐도 '봤음'이 적히지 않는다
+
+    next(r for r in sheet.tabs["학생의견"] if r[0] == held)[7] = "반영"  # 관리자가 방금 반영으로 바꾼 것도 바로 보인다
+    assert [f["content"] for f in week()] == ["첫날 새벽", "보류됨", "마지막 날 밤"]
+
+
+def test_owner_feedbacks_period_rules(ctx):
+    c, cafs = ctx
+
+    def get(**params):
+        params = {k.strip("_"): v for k, v in params.items()}  # from은 파이썬 예약어라 from_으로 받는다
+        return c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params=params)
+
+    assert get(from_="2026-01-01", to="2026-01-31").status_code == 200  # 31일까지 된다
+    assert get(from_="2026-01-05", to="2026-01-05").status_code == 200  # 하루만도 된다
+    for bad in (
+        {"from_": "2026-01-01"},
+        {"to": "2026-01-01"},
+        {"from_": "2026-01-02", "to": "2026-01-01"},
+        {"from_": "2026-01-01", "to": "2026-02-01"},  # 32일
+        {"from_": "2026-01-01", "to": "2026-01-07", "days": 1},  # 기본값과 같아도 함께 보내면 안 된다
+        {"from_": "2026-01-01", "days": 7},
+    ):
+        r = get(**bad)
+        assert r.status_code == 400 and isinstance(r.json()["detail"], str), bad
+    assert get(from_="2026-13-01", to="2026-01-07").status_code == 422  # 없는 날짜
+
+
 # ---------- 의견 1차 필터 ----------
 
 def status_of(feedback_id):
