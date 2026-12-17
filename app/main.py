@@ -310,4 +310,4 @@ def chat(body: Chat, tasks: BackgroundTasks, x_client_id: UUID = Header(), db=DB
     context = json.dumps(_for_chat({"today": start, "cafeterias": list_cafeterias(tasks=tasks, lang=names, db=db), "days": days}),
                          ensure_ascii=False, default=str)
     # 제미나이가 실패하면 503이 나면서 위에서 올린 횟수와 기록도 되돌려진다
-    return {"reply": ai.chat(body.message, context, body.lang, translated=names is not None), "remaining": CHAT_PER_DAY - used["count"]}
+    return {"reply": ai.chat(body.message, context, body.lang, names), "remaining": CHAT_PER_DAY - used["count"]}
