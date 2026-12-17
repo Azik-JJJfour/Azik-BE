@@ -18,6 +18,8 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 없으면 서버를 켤 때마다 열쇠가 바뀌어 식당이 다시 로그인해야 한다.
 
 음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`(`azik-food-photos-jnu`, 서울 지역, `photos/` 폴더만 공개 읽기), `AWS_REGION`(기본 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
+
+메뉴판 읽기(`POST /api/owner/menus/parse`)에 들어온 사진·글과 AI 초안은 같은 버킷의 비공개 `parse-logs/식당id/날짜/` 아래에 남는다. 메뉴가 엉뚱한 끼니로 들어갔을 때 원인을 찾는 용도라, 버킷 수명 주기 규칙으로 `parse-logs/`를 30일 뒤 지운다.
 접속 키 파일(`*accessKeys.csv`)은 깃에 올라가지 않게 막아 두었다. 절대 커밋하지 말 것.
 
 챗봇·메뉴판 읽기·의견 필터는 클로드나 제미나이 중 하나를 쓴다 (묻는 내용은 `app/ai.py`, 호출은 `app/claude.py`·`app/gemini.py`).
