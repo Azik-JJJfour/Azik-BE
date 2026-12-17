@@ -7,7 +7,7 @@ import os
 import secrets
 import time
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 import bcrypt
 import boto3
@@ -15,7 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
-from app import ai, i18n, photos, sheets
+from app import ai, discord, i18n, photos, sheets
 from app.db import DB, MEAL_HOURS_SQL, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
@@ -349,4 +349,39 @@ def my_feedbacks(cafeteria=Depends(current_cafeteria), db=DB):
     # DB 시간대가 한국 시간이라 shown_at::date가 한국 날짜다
     return db.execute(
         f"SELECT id, meal_type, content, created_at FROM feedbacks WHERE {mine} AND shown_at::date = %(today)s ORDER BY created_at, id", p
+    ).fetchall()
+
+# ---------- 운영진(JBOB 팀)에게 요청 ----------
+
+REQUESTS_PER_DAY = 20  # 식당 하나가 하루에 보낼 수 있는 요청 수 (실수로 여러 번 눌러도 채널이 넘치지 않게)
+
+
+class OwnerRequest(BaseModel):
+    kind: Literal["bug", "feature", "etc"]  # 오류 · 기능 요청 · 기타
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+@router.post("/requests", status_code=201)
+def send_request(body: OwnerRequest, tasks: BackgroundTasks, cafeteria=Depends(current_cafeteria), db=DB):
+    """식당이 운영진에게 오류·기능 요청을 보낸다. 시트 '식당서비스의견' 탭에 적고 디스코드에 알린다."""
+    sent = db.execute("SELECT count(*) AS n FROM owner_requests WHERE cafeteria_id = %s AND created_at >= current_date",
+                      (cafeteria["id"],)).fetchone()["n"]
+    if sent >= REQUESTS_PER_DAY:
+        raise HTTPException(429, "오늘은 요청을 더 보낼 수 없어요. 내일 다시 보내 주세요.")
+    row = db.execute("INSERT INTO owner_requests (cafeteria_id, kind, content) VALUES (%s, %s, %s) RETURNING id",
+                     (cafeteria["id"], body.kind, body.content)).fetchone()
+    saved = db.execute(f"{sheets.REQUEST_ROW_SQL} WHERE r.id = %s", (row["id"],)).fetchone()
+    # 시트와 디스코드에는 답을 보낸 뒤에 쓴다 (식당이 기다리지 않게)
+    tasks.add_task(sheets.append_requests, [saved])
+    tasks.add_task(discord.notify_request, saved)
+    return {"id": row["id"], "status": "open"}
+
+
+@router.get("/requests")
+def my_requests(cafeteria=Depends(current_cafeteria), db=DB):
+    """내 식당이 보낸 요청과 처리 상태 (최근 20개). 시트에서 바꾼 상태를 먼저 옮긴다."""
+    sheets.sync_requests(db)
+    return db.execute(
+        "SELECT id, kind, content, status, created_at, handled_at FROM owner_requests WHERE cafeteria_id = %s ORDER BY id DESC LIMIT 20",
+        (cafeteria["id"],),
     ).fetchall()

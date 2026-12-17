@@ -147,3 +147,15 @@ ALTER TABLE translations ADD COLUMN IF NOT EXISTS roman text;
 
 -- 메뉴 설명을 쓴 규칙의 버전 (app/i18n.py DESC_V). 규칙이 바뀌면 예전 설명을 다시 쓴다
 ALTER TABLE translations ADD COLUMN IF NOT EXISTS desc_v smallint NOT NULL DEFAULT 1;
+
+-- 식당(사장님)이 운영진(JBOB 팀)에게 보내는 요청: 오류 신고 · 기능 요청 · 기타.
+-- 학생 의견(feedbacks)과 따로 둔다 (식당 피드백 화면·욕설 검사·반영/차단 규칙에 섞이지 않게). 시트는 '식당서비스의견' 탭
+CREATE TABLE IF NOT EXISTS owner_requests (
+    id           serial PRIMARY KEY,
+    cafeteria_id int NOT NULL REFERENCES cafeterias,
+    kind         text NOT NULL CHECK (kind IN ('bug', 'feature', 'etc')),
+    content      text NOT NULL CHECK (char_length(content) BETWEEN 1 AND 1000),
+    status       text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'doing', 'done')),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    handled_at   timestamptz
+);
