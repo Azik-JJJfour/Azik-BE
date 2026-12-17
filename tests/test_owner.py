@@ -1,6 +1,7 @@
 import io
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
 from urllib.parse import parse_qs
@@ -285,6 +286,18 @@ def test_save_menus_keeps_unchanged_items(ctx):
     assert lunch("떡갈비").status_code == 200
     assert [i["id"] for i in menus_of(c, six["id"], today())["lunch"]] == [item]
     c.delete(f"/api/owner/sold-outs/{item}", headers=six["auth"])
+
+
+def test_save_menus_twice_at_once_does_not_double(ctx):
+    """두 기기에서 같은 날 메뉴를 동시에 저장해도 메뉴가 두 벌로 겹치지 않는다."""
+    c, cafs = ctx
+    six = cafs["6호관"]
+    for day in (f"2026-04-{n:02}" for n in range(1, 6)):  # 우연히 어긋나 통과하지 않게 여러 번
+        body = {"items": [{"date": day, "meal_type": "lunch", "name": n} for n in ("카레", "김치")]}
+        with ThreadPoolExecutor(2) as pool:
+            sent = [pool.submit(c.put, "/api/owner/menus", json=body, headers=six["auth"]) for _ in range(2)]
+        assert [s.result().status_code for s in sent] == [200, 200]
+        assert [i["name"] for i in menus_of(c, six["id"], day)["lunch"]] == ["카레", "김치"]
 
 
 def test_save_menus_rules(ctx, one_without_simple):

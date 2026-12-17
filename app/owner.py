@@ -207,6 +207,8 @@ def save_menus(body: Menus, tasks: BackgroundTasks, cafeteria=Depends(current_ca
     dates = sorted({i.date for i in [*body.items, *notes]} | set(body.dates))
     # 요청에 있는 날짜의 메뉴를 요청대로 바꾼다. 날짜·끼니·이름이 같은 메뉴는 원래 줄(id)을 그대로 써서
     # 점심 중에 오타 하나를 고쳐 다시 저장해도 나머지 메뉴의 품절 표시가 남는다. 요청에 없는 메뉴만 지운다 (그 품절 기록도 같이)
+    # 두 기기에서 동시에 저장하면 서로의 새 메뉴를 못 보고 두 벌이 되므로, 식당 줄을 잠가 차례로 한다 (NO KEY: 학생 의견 저장은 막지 않는다)
+    db.execute("SELECT 1 FROM cafeterias WHERE id = %s FOR NO KEY UPDATE", (cafeteria["id"],))
     old = {}  # (날짜, 끼니, 이름) → 지금 있는 id들
     for r in db.execute("SELECT id, date, meal_type, name FROM menu_items WHERE cafeteria_id = %s AND date = ANY(%s) ORDER BY id",
                         (cafeteria["id"], dates)):
