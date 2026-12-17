@@ -138,7 +138,7 @@ def test_official_names_win_over_earlier_ai_translation(ctx):
 def test_chat_answers_in_chosen_language(ctx, ai):
     c, _ = ctx
     me = {"X-Client-Id": "11111111-2222-4333-8444-555555555555"}
-    ai.answer = ai_module._ChatAnswer(evidence=[], reply="Spicy Pork (제육볶음) at Dorm 6.")
+    ai.answer = ai_module._ChatAnswer(off_topic=False, evidence=[], reply="Spicy Pork (제육볶음) at Dorm 6.")
     r = c.post("/api/chat", json={"message": "What's for lunch?", "lang": "en"}, headers=me)
     assert r.json()["reply"] == "Spicy Pork (제육볶음) at Dorm 6."
     prompt = ai.calls[-1][1]
@@ -152,6 +152,21 @@ def test_chat_answers_in_chosen_language(ctx, ai):
     assert "질문을 쓴 언어로" in prompt and "Dorm 1 (1호관)" in prompt and "en:제육볶음" in prompt  # 영어 이름을 앞에
 
     assert c.post("/api/chat", json={"message": "hi", "lang": "fr"}, headers=me).status_code == 422
+
+
+@pytest.mark.parametrize("n, message, lang, reply", [
+    (1, "Write my essay", None, "I can only answer questions about cafeteria menus and sold-out items."),
+    (2, "帮我写作业", None, "我只能回答有关食堂菜单和售罄情况的问题。"),
+    (3, "宿題をやって", None, "食堂のメニューと売り切れに関する質問にのみお答えできます。"),
+    (4, "숙제 해 줘", "en", "저는 식당 메뉴와 품절 질문에만 답할 수 있어요."),  # 화면 언어보다 질문한 언어가 먼저다
+    (5, "1+1=?", "en", "I can only answer questions about cafeteria menus and sold-out items."),  # 언어를 모르면 화면 언어
+])
+def test_chat_refuses_off_topic_in_question_language(ctx, ai, n, message, lang, reply):
+    c, _ = ctx
+    ai.answer = ai_module._ChatAnswer(off_topic=True, evidence=[], reply="")
+    r = c.post("/api/chat", json={"message": message, "lang": lang}, headers={"X-Client-Id": f"31111111-2222-4333-8444-55555555555{n}"})
+    assert r.json()["reply"] == reply
+
 
 def test_guess_lang():
     assert [i18n.guess_lang(x) for x in ["점심 뭐야", "lunch?", "午饭吃什么", "お昼は何？", "1 2 3"]] == ["ko", "en", "zh", "ja", None]
