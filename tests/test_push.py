@@ -202,7 +202,8 @@ def test_report_30_minutes_after_meal_closes(ctx, fcm):
     push.tick(at("14:30", day))
     push.tick(at("14:31", day))
     assert [d for _, d in fcm.sent] == [{"title": "12월 16일 중식 리포트가 나왔어요", "body": "학생 의견 2개를 정리했어요",
-                                         "url": "/owner/feedback/reports/2026-12-16/lunch", "tag": "report-2026-12-16-lunch"}]
+                                         "url": "/owner/feedback/reports/2026-12-16/lunch", "tag": "report-2026-12-16-lunch",
+                                         "icon": "/icons/bldg1-192.png"}]  # 사장님 알림은 그 식당 아이콘
 
 
 def test_report_waits_for_review_up_to_two_hours(ctx, fcm):

@@ -53,7 +53,11 @@ def _tokens(db, role: str, cafeteria_id: int) -> list[str]:
     return [r["token"] for r in rows]
 
 
-def send(tokens: list[str], title: str, body: str, url: str, tag: str):
+# 식당별 아이콘 (Azik-FE public/icons/{이름}-192.png, src/lib/homeIcon.ts 의 OWNER_ICONS 와 같은 이름)
+OWNER_ICONS = {"교수회관": "faculty", "6호관": "bldg6", "1호관": "bldg1", "백두관": "baekdu"}
+
+
+def send(tokens: list[str], title: str, body: str, url: str, tag: str, icon: str | None = None):
     """토큰마다 알림 하나를 보낸다. 앱을 지웠거나 알림을 끈 기기의 토큰은 지운다.
     알림 모양은 화면의 서비스 워커(sw.js)가 data를 읽어 만든다 (아이폰 Safari도 같은 방식)."""
     s = _session()
@@ -64,7 +68,7 @@ def send(tokens: list[str], title: str, body: str, url: str, tag: str):
     for token in tokens:
         message = {
             "token": token,
-            "data": {"title": title, "body": body, "url": url, "tag": tag},
+            "data": {"title": title, "body": body, "url": url, "tag": tag} | ({"icon": icon} if icon else {}),
             # 끼니 알림은 한 시간이 지나면 의미가 없다. 그 사이 꺼져 있던 기기에는 보내지 않는다
             "webpush": {"headers": {"Urgency": "high", "TTL": "3600"}},
         }
@@ -88,9 +92,12 @@ def to_students(cafeteria_id: int, title: str, body: str, url: str, tag: str):
 
 
 def to_owner(cafeteria_id: int, title: str, body: str, url: str, tag: str):
+    """사장님 알림에는 그 식당 아이콘을 붙인다 (학생 알림은 화면이 학생 아이콘을 쓴다)."""
     with connect() as db:
         tokens = _tokens(db, "owner", cafeteria_id)
-    send(tokens, title, body, url, tag)
+        c = db.execute("SELECT name FROM cafeterias WHERE id = %s", (cafeteria_id,)).fetchone()
+    name = OWNER_ICONS.get(c["name"]) if c else None
+    send(tokens, title, body, url, tag, f"/icons/{name}-192.png" if name else None)
 
 
 def _short_date(d: date) -> str:
