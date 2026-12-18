@@ -5,7 +5,7 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///
 import pytest
 from fastapi.testclient import TestClient
 
-from app import ai as ai_module, i18n
+from app import ai as ai_module, claude, i18n
 from app.db import connect, init_schema, today
 from app.main import app
 from app.seed import seed
@@ -273,4 +273,22 @@ def test_text_ai_left_out_is_not_asked_on_every_view(ctx, monkeypatch, kind, ans
     assert len(calls) == 1
     clock[0] += i18n.RETRY_S
     i18n.ensure(["새메뉴"], kind)
+    assert len(calls) == 2
+
+
+def test_unusable_answer_is_not_asked_on_every_view(monkeypatch):
+    """AI가 답은 했는데 거절했거나 답이 잘려 쓸 수 없으면 요금은 들었다. 화면을 열 때마다 다시 묻지 않고 RETRY_S 뒤에 다시 맡긴다"""
+    calls, clock = [], [1000.0]
+
+    def unusable(texts, _):
+        calls.append(texts)
+        raise claude.Unusable()
+    monkeypatch.setattr(ai_module, "translate", unusable)
+    monkeypatch.setattr(i18n, "_retry_at", {})
+    monkeypatch.setattr(i18n, "monotonic", lambda: clock[0])
+    for _ in range(5):
+        i18n.ensure(["새메뉴"], "menu")
+    assert len(calls) == 1
+    clock[0] += i18n.RETRY_S
+    i18n.ensure(["새메뉴"], "menu")
     assert len(calls) == 2

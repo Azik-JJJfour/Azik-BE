@@ -627,6 +627,17 @@ def test_feedback_filter(ctx, ai):
     assert r.status_code == 201 and status_of(r.json()["id"]) == "pending"
 
 
+def test_feedback_is_saved_when_filter_breaks_unexpectedly(ctx, monkeypatch):
+    c, _ = ctx
+
+    def broken(*a, **k):
+        raise RuntimeError("AI SDK가 예상하지 못한 오류")
+    monkeypatch.setattr(ai_module, "_ask", broken)
+    r = c.post("/api/feedbacks", json={"kind": "service", "content": "...", "source": "web"})
+    # 필터가 어떻게 실패해도 학생 의견은 잃지 않는다 (사람이 시트에서 한 번 더 본다)
+    assert r.status_code == 201 and status_of(r.json()["id"]) == "pending"
+
+
 # ---------- 구글 시트 ----------
 
 def test_sheet_sync(ctx, ai, sheet):

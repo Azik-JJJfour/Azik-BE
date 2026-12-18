@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 import anthropic
+import pydantic
 import pytest
 from fastapi import HTTPException
 
@@ -54,16 +55,28 @@ def test_claude_sends_images_as_blocks(monkeypatch):
     assert sent[0]["fallbacks"] == "default"
 
 
-@pytest.mark.parametrize("reply", [
-    answer(stop_reason="refusal"),
-    answer(""),
-    anthropic.APIConnectionError(request=None),
+def unreadable(text):
+    """SDK의 messages.parse는 답을 받자마자 schema로 읽는다. 거절 문장이나 max_tokens로 잘린 JSON이면 그 자리에서 이 오류를 낸다"""
+    try:
+        ai._Verdict.model_validate_json(text)
+    except pydantic.ValidationError as e:
+        return e
+
+
+@pytest.mark.parametrize("reply, answered", [
+    (answer(stop_reason="refusal"), True),
+    (answer(""), True),
+    (unreadable('{"abus'), True),  # max_tokens로 잘린 JSON
+    (unreadable("죄송하지만 이 요청은 도와드릴 수 없어요."), True),  # 거절
+    (anthropic.APIConnectionError(request=None), False),
 ])
-def test_claude_is_503_when_no_usable_answer(monkeypatch, reply):
+def test_claude_is_503_when_no_usable_answer(monkeypatch, reply, answered):
     use_claude(monkeypatch, reply)
     with pytest.raises(HTTPException) as e:
         claude.ask("질문", "규칙")
     assert e.value.status_code == 503
+    # 답은 받았는데 못 쓴 것(요금이 든다)과 닿지 않은 것을 나눈다. 번역은 앞의 것을 볼 때마다 다시 묻지 않는다
+    assert isinstance(e.value, claude.Unusable) == answered
 
 
 def test_ai_asks_the_chosen_provider(monkeypatch):
