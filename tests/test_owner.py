@@ -644,7 +644,7 @@ def test_menu_parse(ctx, ai, one_without_simple):
 
 
 def test_menu_parse_keeps_log(ctx, ai, fake_s3, monkeypatch):
-    """들어온 사진·글과 AI 초안을 S3 parse-logs/ 에 남긴다. 저장이 안 돼도 초안은 그대로 돌려준다."""
+    """들어온 사진·글과 AI 초안을 S3 photos/parse-logs/ 에 남긴다. 저장이 안 돼도 초안은 그대로 돌려준다."""
     c, cafs = ctx
     one = cafs["1호관"]
     saved = {}
@@ -654,7 +654,7 @@ def test_menu_parse_keeps_log(ctx, ai, fake_s3, monkeypatch):
     assert c.post("/api/owner/menus/parse", files=[("image", ("a.jpg", JPG)), ("image", ("b.png", PNG))],
                   headers=one["auth"]).status_code == 200
     keys = sorted(saved)
-    assert all(k.startswith(f"parse-logs/{one['id']}/") for k in keys)
+    assert all(k.startswith(f"photos/parse-logs/{one['id']}/") for k in keys)
     assert [k.rsplit("/", 1)[1] for k in keys] == ["1.jpg", "2.png", "draft.json"]
     assert saved[keys[0]] == (JPG, "image/jpeg")
     draft = json.loads(saved[keys[2]][0])
