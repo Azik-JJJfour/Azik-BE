@@ -3,10 +3,11 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Literal
 
 import bcrypt
@@ -16,7 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
 from app import ai, discord, i18n, photos, sheets
-from app.db import DB, MEAL_HOURS_SQL, today
+from app.db import DB, KST, MEAL_HOURS_SQL, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
 SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
@@ -68,19 +69,36 @@ def _is_master_pin(pin: str) -> bool:
     return len(master) == 6 and master.isdigit() and hmac.compare_digest(pin.encode(), master.encode())
 
 
+class PinDenied(HTTPException):
+    """PIN이 틀렸거나 잠겼다. extra는 응답에서 detail과 같은 층에 놓인다 (main.py의 pin_denied)."""
+
+    def __init__(self, status_code: int, detail: str, extra: dict, headers: dict | None = None):
+        super().__init__(status_code, detail, headers)
+        self.extra = extra
+
+
+def _pin_locked(until: datetime) -> PinDenied:
+    seconds = max(1, math.ceil((until - datetime.now(KST)).total_seconds()))
+    return PinDenied(429, f"PIN을 {MAX_FAILS}번 틀려서 잠겼어요. {LOCK_MINUTES}분 뒤에 다시 해 주세요.",
+                     {"locked_until": until.isoformat()}, {"Retry-After": str(seconds)})
+
+
 def _check_pin(db, c, pin: str):
-    """잠겨 있으면 429, PIN이 틀리면 실패 횟수를 올리고 401. 5번 틀리면 5분 잠근다. c는 PIN_ROW_SQL로 읽은 식당."""
+    """잠겨 있으면 429, PIN이 틀리면 실패 횟수를 올리고 401. 5번째로 틀리면 5분 잠그고 바로 429. c는 PIN_ROW_SQL로 읽은 식당."""
     if c["locked"]:
-        raise HTTPException(429, f"PIN을 {MAX_FAILS}번 틀려서 잠겼어요. {LOCK_MINUTES}분 뒤에 다시 해 주세요.")
+        raise _pin_locked(c["pin_locked_until"])
     if not (bcrypt.checkpw(pin.encode(), c["pin_hash"].encode()) or _is_master_pin(pin)):
         fails = c["pin_fail_count"] + 1
         if fails >= MAX_FAILS:
-            db.execute("UPDATE cafeterias SET pin_fail_count = 0, pin_locked_until = now() + make_interval(mins => %s) WHERE id = %s",
-                       (LOCK_MINUTES, c["id"]))
+            until = db.execute(
+                """UPDATE cafeterias SET pin_fail_count = 0, pin_locked_until = now() + make_interval(mins => %s) WHERE id = %s
+                   RETURNING pin_locked_until""", (LOCK_MINUTES, c["id"])).fetchone()["pin_locked_until"]
+            denied = _pin_locked(until)
         else:
             db.execute("UPDATE cafeterias SET pin_fail_count = %s WHERE id = %s", (fails, c["id"]))
+            denied = PinDenied(401, "PIN이 올바르지 않습니다.", {"remaining": MAX_FAILS - fails})
         db.commit()  # 아래 예외로 되돌려지지 않게 먼저 저장
-        raise HTTPException(401, "PIN이 올바르지 않습니다.")
+        raise denied
     db.execute("UPDATE cafeterias SET pin_fail_count = 0 WHERE id = %s", (c["id"],))
 
 

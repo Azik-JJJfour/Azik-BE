@@ -2,7 +2,7 @@ import io
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 
@@ -87,14 +87,58 @@ def test_login_locks_after_five_failures(ctx):
     c, cafs = ctx
     one = cafs["1호관"]
     wrong = "999999" if one["pin"] != "999999" else "000000"
-    for _ in range(5):
-        assert c.post("/api/owner/login", json={"slug": one["slug"], "pin": wrong}).status_code == 401
+    codes = [c.post("/api/owner/login", json={"slug": one["slug"], "pin": wrong}).status_code for _ in range(5)]
+    assert codes == [401, 401, 401, 401, 429]  # 다섯 번째에 바로 잠긴 것을 알린다
     # 잠긴 동안은 맞는 PIN도 막힌다
     assert c.post("/api/owner/login", json={"slug": one["slug"], "pin": one["pin"]}).status_code == 429
     # 5분이 지나면 다시 된다
     with connect() as conn:
         conn.execute("UPDATE cafeterias SET pin_locked_until = now() - interval '1 second' WHERE id = %s", (one["id"],))
     assert c.post("/api/owner/login", json={"slug": one["slug"], "pin": one["pin"]}).status_code == 200
+
+
+@pytest.mark.parametrize("api", ["login", "pin"])
+def test_wrong_pin_tells_remaining_and_unlock_time(ctx, api):
+    """로그인과 PIN 바꾸기 모두 남은 횟수와 풀리는 시각을 알려주고, 그 값이 DB에도 남는다."""
+    c, cafs = ctx
+    caf = cafs["백두관"]
+    wrong = "999999" if caf["pin"] != "999999" else "000000"
+
+    def attempt(pin):
+        if api == "login":
+            return c.post("/api/owner/login", json={"slug": caf["slug"], "pin": pin})
+        return c.put("/api/owner/pin", headers=caf["auth"], json={"current_pin": pin, "new_pin": caf["pin"]})
+
+    def saved():  # 서버와 다른 연결로 읽어서, 정말 저장된 값만 본다
+        with connect() as conn:
+            r = conn.execute("SELECT pin_fail_count, pin_locked_until FROM cafeterias WHERE id = %s", (caf["id"],)).fetchone()
+        return r["pin_fail_count"], r["pin_locked_until"]
+
+    assert saved() == (0, None)
+    try:
+        for fails, remaining in ((1, 4), (2, 3), (3, 2), (4, 1)):
+            r = attempt(wrong)
+            assert r.status_code == 401
+            assert r.json() == {"detail": "PIN이 올바르지 않습니다.", "remaining": remaining}
+            assert saved() == (fails, None)
+
+        fifth = attempt(wrong)
+        assert fifth.status_code == 429 and set(fifth.json()) == {"detail", "locked_until"}
+        assert fifth.json()["locked_until"].endswith("+09:00")
+        until = datetime.fromisoformat(fifth.json()["locked_until"])
+        assert saved() == (0, until)
+        assert 295 <= int(fifth.headers["retry-after"]) <= 300
+
+        # 잠긴 지 4분이 지난 것처럼 옮기면, 처음 5분이 아니라 실제로 남은 1분을 알려준다
+        with connect() as conn:
+            conn.execute("UPDATE cafeterias SET pin_locked_until = pin_locked_until - interval '4 minutes' WHERE id = %s", (caf["id"],))
+        again = attempt(caf["pin"])  # 잠긴 동안은 맞는 PIN도 막힌다
+        assert again.status_code == 429
+        assert datetime.fromisoformat(again.json()["locked_until"]) == until - timedelta(minutes=4)
+        assert 50 <= int(again.headers["retry-after"]) <= 60
+    finally:
+        with connect() as conn:
+            conn.execute("UPDATE cafeterias SET pin_fail_count = 0, pin_locked_until = NULL WHERE id = %s", (caf["id"],))
 
 
 def test_master_pin_opens_every_cafeteria(ctx, monkeypatch):
@@ -121,8 +165,8 @@ def test_change_pin(ctx):
     assert put(prof["pin"], "123456").status_code == 401  # 로그인 필요
     assert put(prof["pin"], "12345", headers=prof["auth"]).status_code == 422  # 6자리 숫자만
     assert put(prof["pin"], "12345a", headers=prof["auth"]).status_code == 422
-    for _ in range(5):
-        assert put(wrong, "123456", headers=prof["auth"]).status_code == 401
+    codes = [put(wrong, "123456", headers=prof["auth"]).status_code for _ in range(5)]
+    assert codes == [401, 401, 401, 401, 429]
     assert put(prof["pin"], "123456", headers=prof["auth"]).status_code == 429  # 로그인과 같이 잠긴다
     with connect() as conn:
         conn.execute("UPDATE cafeterias SET pin_locked_until = NULL WHERE id = %s", (prof["id"],))
