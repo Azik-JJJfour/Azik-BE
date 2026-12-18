@@ -51,6 +51,8 @@ Cloudflare 대시보드 → Turnstile에서 위젯을 만들고(호스트 이름
 
 봇 설정이 있으면 봇으로, 없으면 웹후크로 보낸다. 둘 다 없으면 보내지 않는다.
 
+푸시 알림(#102, Firebase Cloud Messaging)을 보내려면 `FIREBASE_PROJECT_ID`(Firebase 프로젝트 ID)를 적는다. 서비스 계정 파일은 `FIREBASE_SERVICE_ACCOUNT_FILE`, 없으면 `GOOGLE_SERVICE_ACCOUNT_FILE`을 쓴다. 그 서비스 계정에 'Firebase Cloud Messaging API 관리자' 역할을 준다. 둘 중 하나라도 없으면 알림 없이 돈다.
+
 이 열쇠들은 프로젝트 폴더의 `.env` 파일에 한 줄에 하나씩 적어 두면 편하다 (`.env`는 깃에 올라가지 않는다).
 
 ```
@@ -68,6 +70,7 @@ DISCORD_FEEDBACK_URL=...
 DISCORD_BOT_TOKEN=...
 DISCORD_PUBLIC_KEY=...
 DISCORD_CHANNEL_ID=...
+FIREBASE_PROJECT_ID=...
 ```
 
 ## 실행
