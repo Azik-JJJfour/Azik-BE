@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
@@ -8,12 +9,12 @@ from urllib.request import urlopen
 from uuid import UUID
 
 import psycopg
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from app import ai, discord, i18n, photos as photo_files, seed, sheets
+from app import ai, discord, i18n, photos as photo_files, push, seed, sheets
 from app.db import DB, MEAL_HOURS_SQL, connect, init_schema, today
 from app.owner import PinDenied, router as owner_router
 
@@ -27,7 +28,11 @@ async def lifespan(app):
     i18n.save_official()  # 교수회관 메뉴판의 공식 영·중·일 이름
     with connect() as db:
         forget_old_chats(db)
+    # 푸시 알림(#102): Firebase 설정이 있을 때만 1분마다 사장님 알림(의견·리포트·메뉴 미등록)을 확인한다
+    pusher = asyncio.create_task(push.run_forever()) if push.enabled() else None
     yield
+    if pusher:
+        pusher.cancel()
 
 
 app = FastAPI(title="J4 API", lifespan=lifespan)
@@ -239,6 +244,27 @@ def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
     tasks.add_task(discord.notify, saved)
     # 차단돼도 똑같이 pending으로 답한다 (알려주면 표현만 바꿔 다시 보내기 쉬워서)
     return {"id": row["id"], "status": "pending"}
+
+
+class PushSubscription(BaseModel):
+    token: str = Field(min_length=1, max_length=4096)
+    cafeteria_ids: list[int] = Field(max_length=10)
+
+
+@app.put("/api/push", status_code=204)
+def subscribe_push(body: PushSubscription, db=DB):
+    """학생 기기가 알림 받을 식당을 정한다 (#102). 빈 목록이면 이 기기의 학생 알림을 모두 끈다."""
+    ids = sorted(set(body.cafeteria_ids))
+    if ids and len(db.execute("SELECT id FROM cafeterias WHERE id = ANY(%s)", (ids,)).fetchall()) != len(ids):
+        raise HTTPException(404, "없는 식당입니다.")
+    if ids:
+        db.execute(
+            """INSERT INTO push_tokens (token, role, cafeteria_ids) VALUES (%s, 'student', %s)
+               ON CONFLICT (token, role) DO UPDATE SET cafeteria_ids = EXCLUDED.cafeteria_ids, updated_at = now()""",
+            (body.token, ids))
+    else:
+        db.execute("DELETE FROM push_tokens WHERE token = %s AND role = 'student'", (body.token,))
+    return Response(status_code=204)
 
 
 CHAT_PER_DAY = 2

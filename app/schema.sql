@@ -168,3 +168,20 @@ ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS sheet_stale boolean NOT NULL DEFA
 ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS sheet_written_at timestamptz;
 ALTER TABLE owner_requests ADD COLUMN IF NOT EXISTS sheet_stale boolean NOT NULL DEFAULT false;
 ALTER TABLE owner_requests ADD COLUMN IF NOT EXISTS sheet_written_at timestamptz;
+
+-- 푸시 알림(#102). 기기(브라우저)마다 Firebase가 준 토큰. 한 브라우저는 학생·식당 화면이 같은 토큰이라 역할로 나눈다
+-- 학생은 알림 받을 식당들, 식당 화면은 로그인한 그 식당 하나
+CREATE TABLE IF NOT EXISTS push_tokens (
+    token         text NOT NULL CHECK (char_length(token) BETWEEN 1 AND 4096),
+    role          text NOT NULL CHECK (role IN ('student', 'owner')),
+    cafeteria_ids int[] NOT NULL,
+    updated_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (token, role)
+);
+-- 보낸 알림의 이름 ("photo:3:2026-12-18:lunch"). 같은 알림을 두 번 보내지 않게 보내기 전에 먼저 적는다
+CREATE TABLE IF NOT EXISTS push_sent (
+    key text PRIMARY KEY,
+    at  timestamptz NOT NULL DEFAULT now()
+);
+-- 반영된 의견을 사장님께 알린 시각. 비어 있으면 다음 확인 때 알린다
+ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS pushed_at timestamptz;

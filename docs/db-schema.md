@@ -270,6 +270,19 @@ erDiagram
 - 식당 이름 4개도 정해 둔 이름을 쓴다 (`CAFETERIA_NAMES`: 1호관 → Dorm 1, 6호관 → Dorm 6, 교수회관 → Faculty Hall, 백두관 → Baekdu Hall). 같은 방식으로 넣는다
 - 번역이 틀리면 이 표의 그 줄을 직접 고친다. 다시 번역하지 않으므로 고친 글이 계속 쓰인다. 지우면 다음에 볼 때 다시 번역된다
 
+## 10. `push_tokens` · `push_sent` — 푸시 알림 (#102)
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| token | text | PK(token, role) | Firebase가 기기(브라우저)에 준 토큰 |
+| role | text | `student` / `owner` | 한 브라우저는 학생·식당 화면이 같은 토큰이라 역할로 나눈다 |
+| cafeteria_ids | int[] | NOT NULL | 학생은 알림 받을 식당들, 식당은 로그인한 식당 하나 |
+| updated_at | timestamptz | | |
+
+- 앱을 지웠거나 알림을 끈 기기는 FCM이 `UNREGISTERED`로 답하면 지운다
+- `push_sent(key, at)`: 보낸 알림 이름(`photo:3:2026-12-18:lunch`, `report:…`, `remind:…`). 보내기 전에 먼저 적어서 같은 알림을 두 번 보내지 않는다. 이틀 지나면 지운다
+- `feedbacks.pushed_at`: 반영된 의견을 사장님께 알린 시각. 비어 있으면 다음 확인(1분마다) 때 알린다
+
 ## 시드 데이터 (처음에 넣어둘 것)
 
 출처: 제주대학교 금주의메뉴 페이지 (2026-12-06 확인)

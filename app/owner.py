@@ -16,7 +16,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
-from app import ai, discord, i18n, photos, sheets
+from app import ai, discord, i18n, photos, push, sheets
 from app.db import DB, KST, MEAL_HOURS_SQL, today
 
 # 운영 서버에서는 꼭 SECRET_KEY 환경변수를 줄 것. 없으면 서버를 켤 때마다 바뀌어서 식당이 다시 로그인해야 한다
@@ -156,6 +156,7 @@ def set_sold_out(menu_item_id: int, body: SoldOut, tasks: BackgroundTasks, cafet
     tasks.add_task(i18n.ensure, [body.substitute], "menu")  # 대체 메뉴도 메뉴처럼 번역해 둔다
     if item["date"] not in (None, today()):
         raise HTTPException(400, "오늘 메뉴만 품절로 바꿀 수 있습니다.")
+    tasks.add_task(push.sold_out, menu_item_id, today(), body.substitute)  # 알림 받는 학생에게 (#102)
     return db.execute(
         """INSERT INTO sold_outs (menu_item_id, date, substitute) VALUES (%s, %s, %s)
            ON CONFLICT (menu_item_id, date) DO UPDATE SET substitute = EXCLUDED.substitute
@@ -182,6 +183,7 @@ def post_notice(body: Notice, tasks: BackgroundTasks, cafeteria=Depends(current_
     if body.meal_type not in cafeteria["meal_types"]:
         raise HTTPException(400, f"이 식당에 없는 끼니입니다: {body.meal_type}")
     tasks.add_task(i18n.ensure, [body.content], "text")
+    tasks.add_task(push.notice_posted, cafeteria["id"], body.meal_type, body.content)  # 알림 받는 학생에게 (#102)
     return db.execute(
         """INSERT INTO notices (cafeteria_id, date, meal_type, content) VALUES (%s, %s, %s, %s)
            RETURNING id, meal_type, created_at AS at, content""",
@@ -328,7 +330,7 @@ MAX_MEAL_PHOTOS = 5
 
 
 @router.post("/photos", status_code=201)
-def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=Depends(current_cafeteria), db=DB):
+def upload_photo(tasks: BackgroundTasks, meal_type: str = Form(), image: UploadFile = File(), cafeteria=Depends(current_cafeteria), db=DB):
     if cafeteria["menu_fixed"]:
         raise HTTPException(403, "고정 메뉴 식당은 사진을 등록하지 않습니다.")
     if meal_type not in cafeteria["meal_types"]:
@@ -346,6 +348,8 @@ def upload_photo(meal_type: str = Form(), image: UploadFile = File(), cafeteria=
         "INSERT INTO food_photos (cafeteria_id, date, meal_type, image_url) VALUES (%s, %s, %s, %s) RETURNING id",
         (cafeteria["id"], day, meal_type, url),
     ).fetchone()["id"]
+    if count == 0:  # 그 끼니 첫 사진이면 알림 받는 학생에게 (#102). 답을 보낸 뒤라 사진이 저장된 다음에 나간다
+        tasks.add_task(push.photo_posted, cafeteria["id"], meal_type, day)
     return {"id": photo_id, "meal_type": meal_type, "photo_url": photos.public_url(url)}
 
 
@@ -406,6 +410,42 @@ def my_feedbacks(
         f"""SELECT id, meal_type, content, created_at, shown_at FROM feedbacks
             WHERE {mine} AND {day} BETWEEN %(start)s AND %(end)s ORDER BY created_at, id""", p
     ).fetchall()
+
+REPORT_DAYS = 60  # 리포트 보관함에 보여 줄 기간
+
+
+@router.get("/reports")
+def my_reports(cafeteria=Depends(current_cafeteria), db=DB):
+    """리포트 보관함 (#102): 최근 60일 동안 반영된 의견이 있는 날짜·끼니와 의견 수 (최신부터).
+    리포트 내용은 화면이 GET /feedbacks?from=날짜&to=날짜 로 그날 의견을 받아 끼니로 골라 만든다."""
+    sheets.sync(db)
+    return db.execute(
+        """SELECT created_at::date AS date, meal_type, count(*) AS count FROM feedbacks
+           WHERE cafeteria_id = %s AND kind = 'cafeteria' AND status = 'accepted' AND meal_type IS NOT NULL
+             AND created_at::date > %s
+           GROUP BY 1, 2 ORDER BY 1 DESC, array_position(ARRAY['simple', 'breakfast', 'lunch', 'lunch2', 'dinner'], meal_type)""",
+        (cafeteria["id"], today() - timedelta(days=REPORT_DAYS)),
+    ).fetchall()
+
+
+class OwnerPush(BaseModel):
+    token: str = Field(min_length=1, max_length=4096)
+    on: bool
+
+
+@router.put("/push", status_code=204)
+def subscribe_push(body: OwnerPush, cafeteria=Depends(current_cafeteria), db=DB):
+    """이 기기에서 내 식당 알림(학생 의견·리포트·메뉴 미등록)을 켜거나 끈다 (#102).
+    한 기기는 한 식당 알림만 받는다 (다른 식당으로 로그인해 켜면 그 식당으로 바뀐다)."""
+    if body.on:
+        db.execute(
+            """INSERT INTO push_tokens (token, role, cafeteria_ids) VALUES (%s, 'owner', %s)
+               ON CONFLICT (token, role) DO UPDATE SET cafeteria_ids = EXCLUDED.cafeteria_ids, updated_at = now()""",
+            (body.token, [cafeteria["id"]]))
+    else:
+        db.execute("DELETE FROM push_tokens WHERE token = %s AND role = 'owner'", (body.token,))
+    return Response(status_code=204)
+
 
 # ---------- 운영진(JBOB 팀)에게 요청 ----------
 
