@@ -411,21 +411,64 @@ def my_feedbacks(
             WHERE {mine} AND {day} BETWEEN %(start)s AND %(end)s ORDER BY created_at, id""", p
     ).fetchall()
 
+MealType = Literal["simple", "breakfast", "lunch", "lunch2", "dinner"]
+MEAL_TYPES = ["simple", "breakfast", "lunch", "lunch2", "dinner"]  # 화면에 보이는 끼니 순서
 REPORT_DAYS = 60  # 리포트 보관함에 보여 줄 기간
 
 
-@router.get("/reports")
-def my_reports(cafeteria=Depends(current_cafeteria), db=DB):
-    """리포트 보관함 (#102): 최근 60일 동안 반영된 의견이 있는 날짜·끼니와 의견 수 (최신부터).
-    리포트 내용은 화면이 GET /feedbacks?from=날짜&to=날짜 로 그날 의견을 받아 끼니로 골라 만든다."""
+@router.get("/feedbacks/today")
+def today_counts(cafeteria=Depends(current_cafeteria), db=DB):
+    """오늘의 리뷰 건수: 오늘 여는 끼니(와 오늘 의견이 들어온 끼니)마다 반영된 의견 수, 검토를 기다리는 의견 수, 그 끼니 리포트."""
     sheets.sync(db)
-    return db.execute(
-        """SELECT created_at::date AS date, meal_type, count(*) AS count FROM feedbacks
-           WHERE cafeteria_id = %s AND kind = 'cafeteria' AND status = 'accepted' AND meal_type IS NOT NULL
-             AND created_at::date > %s
-           GROUP BY 1, 2 ORDER BY 1 DESC, array_position(ARRAY['simple', 'breakfast', 'lunch', 'lunch2', 'dinner'], meal_type)""",
-        (cafeteria["id"], today() - timedelta(days=REPORT_DAYS)),
-    ).fetchall()
+    cid, day = cafeteria["id"], today()
+    mine_today = "cafeteria_id = %(cid)s AND kind = 'cafeteria' AND created_at >= %(day)s AND created_at < %(next)s"
+    p = {"cid": cid, "day": day, "next": day + timedelta(days=1)}
+    counts = {r["meal_type"]: r for r in db.execute(
+        f"""SELECT meal_type, count(*) FILTER (WHERE status = 'accepted') AS count, count(*) FILTER (WHERE status = 'pending') AS reviewing
+            FROM feedbacks WHERE {mine_today} AND meal_type IS NOT NULL GROUP BY meal_type""", p)}
+    total = db.execute(f"SELECT count(*) AS n FROM feedbacks WHERE {mine_today} AND status = 'accepted'", p).fetchone()["n"]
+    reports = {r["meal_type"]: {"id": r["id"], "status": r["status"]} for r in db.execute(
+        "SELECT id, meal_type, status FROM meal_reports WHERE cafeteria_id = %s AND date = %s", (cid, day))}
+    meals = {h["meal_type"] for h in push.open_meals(db, day) if h["id"] == cid} | counts.keys()
+    return {
+        "date": day,
+        "total": total,
+        "meals": [{"meal_type": m, "count": counts[m]["count"] if m in counts else 0,
+                   "reviewing": counts[m]["reviewing"] if m in counts else 0, "report": reports.get(m)}
+                  for m in sorted(meals, key=MEAL_TYPES.index)],
+    }
+
+
+# 리포트 한 줄: 담긴 의견 중 지금도 반영 상태인 것의 수 (운영진이 나중에 반영을 거둔 의견은 빠진다)
+REPORT_SQL = f"""SELECT r.id, r.date, r.meal_type, {push.COUNT_SQL} AS count, r.generated_at, r.notified_at
+                 FROM meal_reports r WHERE r.cafeteria_id = %(cid)s AND r.status = 'ready'"""
+
+
+@router.get("/reports")
+def my_reports(
+    days: int = Query(REPORT_DAYS, ge=1, le=REPORT_DAYS, description="최근 며칠 치(오늘 포함). 안 보내면 60"),
+    cafeteria=Depends(current_cafeteria),
+    db=DB,
+):
+    """리포트 보관함: 최근 days일 동안 반영된 의견이 담긴 끼니 리포트 (최신부터, 같은 날은 끼니 순서로).
+    리포트는 서버가 끼니가 끝나면 만든다 (app/push.py)."""
+    rows = db.execute(f"{REPORT_SQL} AND r.date > %(since)s",
+                      {"cid": cafeteria["id"], "since": today() - timedelta(days=days)}).fetchall()
+    return sorted((r for r in rows if r["count"]),
+                  key=lambda r: (-r["date"].toordinal(), MEAL_TYPES.index(r["meal_type"])))
+
+
+@router.get("/reports/{day}/{meal_type}")
+def report_detail(day: date, meal_type: MealType, cafeteria=Depends(current_cafeteria), db=DB):
+    """끼니 리포트 하나와 담긴 의견. late는 리포트를 확정한 뒤에 반영된 의견."""
+    r = db.execute(f"{REPORT_SQL} AND r.date = %(day)s AND r.meal_type = %(meal)s",
+                   {"cid": cafeteria["id"], "day": day, "meal": meal_type}).fetchone()
+    if not (r and r["count"]):
+        raise HTTPException(404, "이 끼니의 리포트가 없어요.")
+    r["feedbacks"] = db.execute(
+        """SELECT id, content, created_at, shown_at, added_late AS late FROM feedbacks
+           WHERE report_id = %s AND status = 'accepted' ORDER BY created_at, id""", (r["id"],)).fetchall()
+    return r
 
 
 class OwnerPush(BaseModel):
@@ -435,7 +478,7 @@ class OwnerPush(BaseModel):
 
 @router.put("/push", status_code=204)
 def subscribe_push(body: OwnerPush, cafeteria=Depends(current_cafeteria), db=DB):
-    """이 기기에서 내 식당 알림(학생 의견·리포트·메뉴 미등록)을 켜거나 끈다 (#102).
+    """이 기기에서 내 식당 알림(끼니 리포트·메뉴 미등록)을 켜거나 끈다 (#102).
     한 기기는 한 식당 알림만 받는다 (다른 식당으로 로그인해 켜면 그 식당으로 바뀐다)."""
     if body.on:
         db.execute(

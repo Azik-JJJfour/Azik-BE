@@ -2,7 +2,7 @@
 
 받는 사람과 알림
 - 학생(고른 식당만): 그날 그 끼니 첫 배식 사진, 품절, 공지
-- 식당(사장님): 운영진이 반영한 학생 의견, 끝난 끼니의 리포트, 끼니 시작 30분·15분 전까지 메뉴나 배식 사진이 없을 때
+- 식당(사장님): 끝난 끼니의 리포트(반영된 학생 의견을 끼니마다 묶어서. 의견마다 따로 알리지 않는다), 끼니 시작 30분·15분 전까지 메뉴나 배식 사진이 없을 때
 
 기기마다 받은 토큰을 push_tokens에 적는다. 한 브라우저는 학생 화면과 식당 화면이 같은 토큰을 쓰므로 (토큰, 역할)로 나눠 적는다.
 같은 알림을 두 번 보내지 않도록 보내기 전에 push_sent에 이름(key)을 먼저 적고, 이미 있으면 보내지 않는다.
@@ -19,7 +19,7 @@ from functools import cache
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
 
-from app import seed
+from app import seed, sheets
 from app.ai import meal_name
 from app.db import KST, connect, today
 
@@ -147,20 +147,7 @@ def notice_posted(cafeteria_id: int, meal_type: str, content: str):
 
 # ---------- 1분마다 확인해서 보내는 식당 알림 ----------
 
-def _new_feedbacks(db) -> list[tuple]:
-    """운영진이 새로 반영한 의견을 식당별로 묶는다. 디스코드 버튼·시트 어느 쪽으로 반영해도 여기서 잡힌다.
-    처음 켜질 때 옛 의견이 한꺼번에 나가지 않게 최근 이틀 것만 본다."""
-    rows = db.execute(
-        """UPDATE feedbacks SET pushed_at = now()
-           WHERE status = 'accepted' AND kind = 'cafeteria' AND pushed_at IS NULL AND created_at > now() - interval '2 days'
-           RETURNING cafeteria_id""").fetchall()
-    counts = {}
-    for r in rows:
-        counts[r["cafeteria_id"]] = counts.get(r["cafeteria_id"], 0) + 1
-    return [(cid, "학생 의견이 새로 왔어요", f"새 의견 {n}개를 확인해 보세요", "/owner/feedback", "feedback") for cid, n in counts.items()]
-
-
-def _hours(db, day: date) -> list[dict]:
+def open_meals(db, day: date) -> list[dict]:
     """그날 여는 끼니와 시각. 요일 휴무·공휴일·방학은 뺀다."""
     rows = db.execute(
         """SELECT c.id, c.name, c.menu_fixed, c.meal_types, h.meal_type, h.open_time, h.close_time
@@ -170,23 +157,103 @@ def _hours(db, day: date) -> list[dict]:
     return [r for r in rows if not seed.off_note(r["name"], day, r["meal_type"])]
 
 
-def _reports(db, now: datetime) -> list[tuple]:
-    """오늘 끝난 끼니에 반영된 의견이 있으면 그 끼니 리포트를 알린다 (끼니마다 한 번)."""
-    day = now.date()
-    out = []
-    counts = {(r["cafeteria_id"], r["meal_type"]): r["n"] for r in db.execute(
-        """SELECT cafeteria_id, meal_type, count(*) AS n FROM feedbacks
-           WHERE status = 'accepted' AND kind = 'cafeteria' AND meal_type IS NOT NULL AND created_at::date = %s
-           GROUP BY cafeteria_id, meal_type""", (day,))}
-    for h in _hours(db, day):
-        n = counts.get((h["id"], h["meal_type"]))
-        if not n or now.time() < h["close_time"]:
+# ---------- 끼니 리포트 (meal_reports) ----------
+# 학생 의견을 하나씩 알리지 않고, 끼니가 끝나면 그 끼니에 반영된 의견을 리포트 하나로 묶어 사장님께 한 번 알린다.
+#   ① 끝난 지 GRACE가 지난 끼니마다 리포트 줄을 만든다 (collecting)
+#   ② 검토를 기다리는 의견이 있으면 시트에서 운영진이 고른 상태를 읽어온다
+#   ③ 검토가 끝났거나 MAX_WAIT가 지나면 반영된 의견을 담아 확정한다 (ready / empty)
+#   ④ 확정한 뒤에 반영된 의견은 그 리포트에 늦게 담는다 (added_late). empty였으면 ready가 된다
+#   ⑤ 아직 안 알린 ready 리포트를 알린다 (리포트마다 한 번)
+
+GRACE = timedelta(minutes=30)  # 끼니가 끝나고 학생이 늦게 쓰는 의견까지 기다리는 시간
+MAX_WAIT = timedelta(hours=2)  # 운영진 검토를 기다리는 가장 긴 시간 (끼니가 끝난 때부터)
+STALE = timedelta(hours=6)  # 끼니가 끝나고 이만큼 지난 리포트는 알리지 않는다 (서버가 꺼져 있다 켜져도 새벽에 점심 리포트가 가지 않게)
+SHEET_SYNC_EVERY = timedelta(minutes=5)  # 시트 전체를 읽으므로 기다리는 의견이 있어도 이 간격보다 자주 읽지 않는다
+REPORT_DAYS = 60  # 이보다 오래된 의견은 늦게 반영돼도 리포트에 담지 않는다
+
+# 리포트 r과 같은 끼니의 식당 의견 f. 학생이 쓴 한국 날짜로 묶는다 (DB 세션 시간대가 한국이라 date를 한국 자정으로 비교한다)
+SAME_MEAL = """f.kind = 'cafeteria' AND f.cafeteria_id = r.cafeteria_id AND f.meal_type = r.meal_type
+               AND f.created_at >= r.date AND f.created_at < r.date + 1"""
+COUNT_SQL = "(SELECT count(*) FROM feedbacks f WHERE f.report_id = r.id AND f.status = 'accepted')"
+
+_last_sheet_sync: datetime | None = None
+
+
+def _open_reports(db, now: datetime):
+    """① 오늘과 어제 끼니 중 끝난 지 GRACE가 지난 것. 어제까지 보는 것은 자정을 넘기거나 서버가 꺼져 있던 끼니를 놓치지 않기 위해서다."""
+    for day in (now.date() - timedelta(days=1), now.date()):
+        for h in open_meals(db, day):
+            closes = datetime.combine(day, h["close_time"], KST)
+            if now >= closes + GRACE:
+                db.execute("""INSERT INTO meal_reports (cafeteria_id, date, meal_type, closes_at) VALUES (%s, %s, %s, %s)
+                              ON CONFLICT DO NOTHING""", (h["id"], day, h["meal_type"], closes))
+
+
+def _sync_sheet(db, now: datetime):
+    """② 리포트를 만든 끼니에 운영진이 아직 검토하지 않은 의견이 있으면 시트의 상태를 읽어온다.
+    디스코드 버튼은 DB에 바로 쓰지만 시트에서 고른 상태는 읽어 와야 DB에 들어온다."""
+    global _last_sheet_sync
+    if _last_sheet_sync and abs(now - _last_sheet_sync) < SHEET_SYNC_EVERY:
+        return
+    waiting = db.execute(
+        f"""SELECT 1 FROM meal_reports r JOIN feedbacks f ON {SAME_MEAL}
+            WHERE f.status = 'pending' AND r.date >= %s LIMIT 1""", (now.date() - timedelta(days=1),)).fetchone()
+    if waiting:
+        _last_sheet_sync = now
+        sheets.sync(db)
+
+
+def _close_reports(db, now: datetime):
+    """③ 검토를 기다리는 의견이 없거나 MAX_WAIT가 지난 collecting 리포트에 반영된 의견을 담아 확정한다."""
+    rows = db.execute(
+        f"""SELECT r.id, r.closes_at, count(f.id) FILTER (WHERE f.status = 'pending') AS waiting
+            FROM meal_reports r LEFT JOIN feedbacks f ON {SAME_MEAL}
+            WHERE r.status = 'collecting' GROUP BY r.id""").fetchall()
+    for r in rows:
+        if r["waiting"] and now < r["closes_at"] + MAX_WAIT:
             continue
-        if claim(db, f"report:{h['id']}:{day}:{h['meal_type']}"):
-            meal = meal_name(h["meal_type"], h["meal_types"])
-            out.append((h["id"], f"{_short_date(day)} {meal} 리포트가 나왔어요", f"학생 의견 {n}개를 정리했어요",
-                        f"/owner/feedback/reports/{day}/{h['meal_type']}", f"report-{day}-{h['meal_type']}"))
+        n = len(db.execute(
+            f"""UPDATE feedbacks f SET report_id = r.id FROM meal_reports r
+                WHERE r.id = %s AND {SAME_MEAL} AND f.status = 'accepted' AND f.report_id IS NULL RETURNING f.id""",
+            (r["id"],)).fetchall())
+        db.execute("UPDATE meal_reports SET status = %s, generated_at = %s WHERE id = %s AND status = 'collecting'",
+                   ("ready" if n else "empty", now, r["id"]))
+
+
+def _attach_late(db, now: datetime):
+    """④ 확정한 리포트의 끼니에 나중에 반영된 의견을 담는다. 담긴 의견이 생긴 empty 리포트는 ready가 되어 ⑤에서 알린다."""
+    db.execute(
+        f"""WITH late AS (
+                UPDATE feedbacks f SET report_id = r.id, added_late = true FROM meal_reports r
+                WHERE r.status <> 'collecting' AND {SAME_MEAL} AND f.status = 'accepted' AND f.report_id IS NULL
+                  AND f.created_at > %s
+                RETURNING r.id)
+            UPDATE meal_reports SET status = 'ready' WHERE status = 'empty' AND id IN (SELECT id FROM late)""",
+        (now - timedelta(days=REPORT_DAYS),))
+
+
+def _report_pushes(db, now: datetime) -> list[tuple]:
+    """⑤ 아직 안 알린 ready 리포트를 알린 것으로 적고 보낼 알림을 돌려준다. 너무 늦은 리포트와 담긴 의견이 다시 0개가 된 리포트는 적기만 한다."""
+    rows = db.execute(
+        f"""UPDATE meal_reports r SET notified_at = %s FROM cafeterias c
+            WHERE r.status = 'ready' AND r.notified_at IS NULL AND c.id = r.cafeteria_id
+            RETURNING r.cafeteria_id, r.date, r.meal_type, r.closes_at, c.meal_types, {COUNT_SQL} AS n""", (now,)).fetchall()
+    out = []
+    for r in rows:
+        if not r["n"] or now - r["closes_at"] > STALE:
+            continue
+        day, meal = r["date"], meal_name(r["meal_type"], r["meal_types"])
+        out.append((r["cafeteria_id"], f"{_short_date(day)} {meal} 리포트가 나왔어요", f"학생 의견 {r['n']}개를 정리했어요",
+                    f"/owner/feedback/reports/{day}/{r['meal_type']}", f"report-{day}-{r['meal_type']}"))
     return out
+
+
+def _reports(db, now: datetime) -> list[tuple]:
+    _open_reports(db, now)
+    _sync_sheet(db, now)
+    _close_reports(db, now)
+    _attach_late(db, now)
+    return _report_pushes(db, now)
 
 
 def _reminders(db, now: datetime) -> list[tuple]:
@@ -200,7 +267,7 @@ def _reminders(db, now: datetime) -> list[tuple]:
     have_note = {(r["cafeteria_id"], r["meal_type"]) for r in db.execute(
         "SELECT cafeteria_id, meal_type FROM meal_notes WHERE date = %s", (day,))}
     groups = {}  # (식당, 시작 시각, 몇 분 전) → [(끼니, 없는 것)]
-    for h in _hours(db, day):
+    for h in open_meals(db, day):
         key = (h["id"], h["meal_type"])
         if h["menu_fixed"] or key in have_note or (key in have_menu and key in have_photo):
             continue
@@ -227,7 +294,7 @@ def tick(now: datetime | None = None):
     now = now or datetime.now(KST)
     with connect() as db:
         db.execute("DELETE FROM push_sent WHERE at < now() - interval '2 days'")  # 날짜가 들어간 이름이라 이틀 지나면 필요 없다
-        out = _new_feedbacks(db) + _reports(db, now) + _reminders(db, now)
+        out = _reports(db, now) + _reminders(db, now)
     for cid, title, body, url, tag in out:
         to_owner(cid, title, body, url, tag)
 

@@ -28,8 +28,9 @@ async def lifespan(app):
     i18n.save_official()  # 교수회관 메뉴판의 공식 영·중·일 이름
     with connect() as db:
         forget_old_chats(db)
-    # 푸시 알림(#102): Firebase 설정이 있을 때만 1분마다 사장님 알림(의견·리포트·메뉴 미등록)을 확인한다
-    pusher = asyncio.create_task(push.run_forever()) if push.enabled() else None
+    # 1분마다 끝난 끼니의 리포트를 만들고 사장님 알림(리포트·메뉴 미등록)을 보낸다. 리포트는 Firebase 설정이 없어도 만든다 (알림만 안 간다)
+    # 테스트는 정해진 시각으로 push.tick을 직접 부르므로 BACKGROUND_TICK=0으로 끈다
+    pusher = asyncio.create_task(push.run_forever()) if os.environ.get("BACKGROUND_TICK") != "0" else None
     yield
     if pusher:
         pusher.cancel()

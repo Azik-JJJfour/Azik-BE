@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import push
+from app import sheets
 from app.db import KST, connect, init_schema, today
 from app.main import app
 from app.seed import seed
@@ -48,7 +49,9 @@ def fcm(monkeypatch):
     monkeypatch.setattr("app.owner.put_photo", lambda key, data, ct: f"https://fake-s3/{key}")
     with connect() as db:
         db.execute("DELETE FROM push_tokens; DELETE FROM push_sent; DELETE FROM food_photos; DELETE FROM sold_outs;"
-                   "DELETE FROM notices; DELETE FROM feedbacks; DELETE FROM menu_items WHERE date IS NOT NULL; DELETE FROM meal_notes")
+                   "DELETE FROM notices; DELETE FROM feedbacks; DELETE FROM meal_reports; DELETE FROM menu_items WHERE date IS NOT NULL;"
+                   "DELETE FROM meal_notes")
+    monkeypatch.setattr(push, "_last_sheet_sync", None)
     return fcm
 
 
@@ -145,12 +148,18 @@ def test_nothing_is_sent_without_firebase(ctx, fcm, monkeypatch):
     assert fcm.sent == []
 
 
-# ---------- 사장님 알림 (1분마다) ----------
+# ---------- 사장님 알림: 끼니 리포트 (1분마다) ----------
 
-def feedback(cid, meal, status="accepted", created_at=None):
+def feedback(cid, meal, status="accepted", created_at=None) -> int:
     with connect() as db:
-        db.execute("INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status, created_at) "
-                   "VALUES ('cafeteria', %s, %s, '맛있어요', 'web', %s, %s)", (cid, meal, status, created_at or at("12:00")))
+        return db.execute("INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status, created_at) "
+                          "VALUES ('cafeteria', %s, %s, '맛있어요', 'web', %s, %s) RETURNING id",
+                          (cid, meal, status, created_at or at("12:00"))).fetchone()["id"]
+
+
+def set_status(fid, status):
+    with connect() as db:
+        db.execute("UPDATE feedbacks SET status = %s WHERE id = %s", (status, fid))
 
 
 def owner_device(c, caf, token="boss"):
@@ -162,50 +171,184 @@ def a_weekday():
     return datetime(2026, 12, 16).date()  # 수요일
 
 
-def test_accepted_feedback_notifies_owner_once(ctx, fcm):
+def report_pushes(fcm):
+    return [(d["title"], d["body"]) for _, d in fcm.sent if d["tag"].startswith("report")]
+
+
+def test_accepted_feedback_alone_does_not_notify(ctx, fcm):
+    """의견마다 바로 알리지 않는다. 끼니가 끝나야 리포트로 묶어 알린다"""
     c, cafs = ctx
     one = cafs["1호관"]
+    day = a_weekday()
     owner_device(c, one)
-    feedback(one["id"], "lunch", status="pending", created_at=datetime.now(KST))
-    push.tick(at("10:00"))
-    assert fcm.sent == []  # 운영진이 반영하기 전에는 안 보낸다
-    with connect() as db:
-        db.execute("UPDATE feedbacks SET status = 'accepted'")
-    feedback(one["id"], "dinner", created_at=datetime.now(KST))
-    push.tick(at("10:00"))
-    push.tick(at("10:01"))
-    assert [(t, d["title"], d["body"]) for t, d in fcm.sent] == [("boss", "학생 의견이 새로 왔어요", "새 의견 2개를 확인해 보세요")]
+    feedback(one["id"], "lunch", created_at=at("12:00", day))
+    push.tick(at("12:01", day))
+    push.tick(at("13:59", day))
+    assert fcm.sent == []
 
 
-def test_report_after_meal_closes(ctx, fcm):
+def test_report_30_minutes_after_meal_closes(ctx, fcm):
     c, cafs = ctx
     one = cafs["1호관"]
     day = a_weekday()
     owner_device(c, one)
     feedback(one["id"], "lunch", created_at=at("12:00", day))
     feedback(one["id"], "lunch", created_at=at("12:30", day))
-    with connect() as db:
-        db.execute("UPDATE feedbacks SET pushed_at = now()")  # 의견 알림은 따로 본다
-    push.tick(at("13:59", day))
-    assert fcm.sent == []  # 1호관 중식은 14:00에 끝난다
-    push.tick(at("14:00", day))
-    push.tick(at("14:01", day))
+    feedback(one["id"], "lunch", status="blocked", created_at=at("12:40", day))
+    feedback(one["id"], "dinner", created_at=at("12:50", day))  # 다른 끼니
+    feedback(cafs["6호관"]["id"], "lunch", created_at=at("12:00", day))  # 다른 식당
+    push.tick(at("14:29", day))
+    assert fcm.sent == []  # 1호관 중식은 14:00에 끝나고, 늦게 쓰는 의견을 30분 기다린다
+    push.tick(at("14:30", day))
+    push.tick(at("14:31", day))
     assert [d for _, d in fcm.sent] == [{"title": "12월 16일 중식 리포트가 나왔어요", "body": "학생 의견 2개를 정리했어요",
                                          "url": "/owner/feedback/reports/2026-12-16/lunch", "tag": "report-2026-12-16-lunch"}]
 
 
-def test_reports_list(ctx):
+def test_report_waits_for_review_up_to_two_hours(ctx, fcm):
     c, cafs = ctx
     one = cafs["1호관"]
-    feedback(one["id"], "lunch", created_at=at("12:00"))
-    feedback(one["id"], "lunch", created_at=at("12:10"))
-    feedback(one["id"], "breakfast", created_at=at("08:00"))
-    feedback(one["id"], "dinner", created_at=at("18:00") - timedelta(days=1))
-    feedback(one["id"], "dinner", status="blocked")
-    feedback(cafs["6호관"]["id"], "lunch")
-    r = c.get("/api/owner/reports", headers=one["auth"])
-    assert [(x["date"], x["meal_type"], x["count"]) for x in r.json()] == [
-        (str(today()), "breakfast", 1), (str(today()), "lunch", 2), (str(today() - timedelta(days=1)), "dinner", 1)]
+    day = a_weekday()
+    owner_device(c, one)
+    feedback(one["id"], "lunch", created_at=at("12:00", day))
+    waiting = feedback(one["id"], "lunch", status="pending", created_at=at("12:30", day))
+    push.tick(at("14:30", day))
+    assert fcm.sent == []  # 운영진이 아직 검토하지 않은 의견이 있다
+    set_status(waiting, "accepted")
+    push.tick(at("14:40", day))
+    assert report_pushes(fcm) == [("12월 16일 중식 리포트가 나왔어요", "학생 의견 2개를 정리했어요")]
+
+    feedback(one["id"], "dinner", created_at=at("18:00", day))
+    feedback(one["id"], "dinner", status="pending", created_at=at("18:10", day))
+    push.tick(at("20:59", day))  # 석식은 19:00에 끝난다. 검토를 기다리는 의견이 있으면 2시간까지 기다린다
+    assert len(fcm.sent) == 1
+    push.tick(at("21:00", day))
+    assert report_pushes(fcm)[1] == ("12월 16일 석식 리포트가 나왔어요", "학생 의견 1개를 정리했어요")
+
+
+def test_review_in_google_sheet_reaches_report(ctx, fcm, sheet):
+    """시트에서 반영한 의견은 사장님이 화면을 열지 않아도 리포트에 담긴다"""
+    c, cafs = ctx
+    one = cafs["1호관"]
+    day = a_weekday()
+    owner_device(c, one)
+    fid = feedback(one["id"], "lunch", status="pending", created_at=at("12:00", day))
+    sheet.tabs[sheets.TABS["cafeteria"]].append([fid, "2026-12-16 12:00", "식당", "1호관", "중식", "맛있어요", "web", "반영"])
+    push.tick(at("14:30", day))
+    assert report_pushes(fcm) == [("12월 16일 중식 리포트가 나왔어요", "학생 의견 1개를 정리했어요")]
+
+
+def test_meals_closed_while_server_was_off_or_before_midnight(ctx, fcm):
+    """어제 끼니도 본다. 끝난 지 6시간이 넘은 리포트는 만들기만 하고 알리지 않는다 (새벽에 점심 리포트가 가지 않게)"""
+    c, cafs = ctx
+    one = cafs["1호관"]
+    day = a_weekday()
+    owner_device(c, one)
+    feedback(one["id"], "lunch", created_at=at("12:00", day))
+    feedback(one["id"], "dinner", created_at=at("18:00", day))
+    push.tick(at("00:10", day + timedelta(days=1)))  # 서버가 오후 내내 꺼져 있다가 자정 넘어 켜졌다
+    assert report_pushes(fcm) == [("12월 16일 석식 리포트가 나왔어요", "학생 의견 1개를 정리했어요")]
+    with connect() as db:
+        lunch = db.execute("SELECT status, notified_at FROM meal_reports WHERE cafeteria_id = %s AND date = %s AND meal_type = 'lunch'",
+                           (one["id"], day)).fetchone()
+    assert lunch["status"] == "ready" and lunch["notified_at"] is not None
+
+
+def test_late_feedback_joins_report_and_empty_report_notifies_once(ctx, fcm):
+    c, cafs = ctx
+    one = cafs["1호관"]
+    day = a_weekday()
+    owner_device(c, one)
+    feedback(one["id"], "lunch", created_at=at("12:00", day))
+    push.tick(at("14:30", day))
+    late = feedback(one["id"], "lunch", status="pending", created_at=at("15:00", day))  # 끼니가 끝나고 한참 뒤에 쓴 의견
+    set_status(late, "accepted")
+    push.tick(at("15:01", day))
+    assert len(fcm.sent) == 1  # 이미 알린 리포트에 담기기만 한다
+
+    push.tick(at("19:30", day))  # 석식: 의견이 없어 빈 리포트
+    feedback(one["id"], "dinner", created_at=at("19:40", day))
+    push.tick(at("19:41", day))
+    push.tick(at("19:42", day))
+    assert report_pushes(fcm)[1:] == [("12월 16일 석식 리포트가 나왔어요", "학생 의견 1개를 정리했어요")]
+
+    with connect() as db:
+        rows = db.execute("SELECT f.added_late FROM feedbacks f JOIN meal_reports r ON r.id = f.report_id "
+                          "WHERE r.meal_type = 'lunch' ORDER BY f.created_at").fetchall()
+    assert [r["added_late"] for r in rows] == [False, True]
+
+
+# ---------- 사장님 화면: 오늘 의견 수 · 리포트 ----------
+
+def test_today_counts(ctx, monkeypatch):
+    c, cafs = ctx
+    one = cafs["1호관"]
+    day = a_weekday()
+    monkeypatch.setattr("app.owner.today", lambda: day)
+    feedback(one["id"], "breakfast", created_at=at("08:00", day))
+    feedback(one["id"], "lunch", created_at=at("11:10", day))
+    feedback(one["id"], "lunch", created_at=at("11:20", day))
+    feedback(one["id"], "lunch", status="pending", created_at=at("11:30", day))
+    feedback(one["id"], "lunch", status="blocked", created_at=at("11:40", day))
+    feedback(one["id"], None, created_at=at("11:50", day))  # 끼니를 모르는 의견은 합계에만
+    feedback(one["id"], "lunch", created_at=at("12:00", day - timedelta(days=1)))  # 어제
+    feedback(cafs["6호관"]["id"], "lunch", created_at=at("12:00", day))
+    push.tick(at("10:00", day))  # 간편식·조식(09:30에 끝남) 리포트가 나온다
+    r = c.get("/api/owner/feedbacks/today", headers=one["auth"])
+    assert r.status_code == 200
+    body = r.json()
+    assert (body["date"], body["total"]) == ("2026-12-16", 4)
+    assert [(m["meal_type"], m["count"], m["reviewing"], m["report"] and m["report"]["status"]) for m in body["meals"]] == [
+        ("simple", 0, 0, "empty"), ("breakfast", 1, 0, "ready"), ("lunch", 2, 1, None), ("dinner", 0, 0, None)]
+    assert c.get("/api/owner/feedbacks/today").status_code == 401
+
+
+def test_reports_list_and_detail(ctx, monkeypatch):
+    c, cafs = ctx
+    one, six = cafs["1호관"], cafs["6호관"]
+    day = a_weekday()
+    monkeypatch.setattr("app.owner.today", lambda: day)
+    feedback(one["id"], "lunch", created_at=at("12:00", day))
+    feedback(one["id"], "lunch", created_at=at("12:10", day))
+    feedback(one["id"], "breakfast", created_at=at("08:00", day))
+    feedback(one["id"], "dinner", created_at=at("18:00", day - timedelta(days=1)))
+    feedback(one["id"], "lunch", created_at=at("12:00", day - timedelta(days=7)))  # 최근 7일 밖
+    taken_back = feedback(one["id"], "dinner", created_at=at("18:00", day))
+    for d in (day - timedelta(days=7), day - timedelta(days=1), day):
+        push.tick(at("23:00", d))
+    set_status(taken_back, "held")  # 리포트를 만든 뒤 운영진이 반영을 거두면 리포트에서 빠진다
+
+    listed = lambda q="": [(r["date"], r["meal_type"], r["count"]) for r in c.get(f"/api/owner/reports{q}", headers=one["auth"]).json()]
+    assert listed("?days=7") == [("2026-12-16", "breakfast", 1), ("2026-12-16", "lunch", 2), ("2026-12-15", "dinner", 1)]
+    assert listed()[-1] == ("2026-12-09", "lunch", 1)  # 안 보내면 60일
+    assert c.get("/api/owner/reports?days=0", headers=one["auth"]).status_code == 422
+    assert c.get("/api/owner/reports?days=61", headers=one["auth"]).status_code == 422
+
+    r = c.get("/api/owner/reports/2026-12-16/lunch", headers=one["auth"])
+    assert r.status_code == 200
+    assert (r.json()["count"], [(f["content"], f["late"]) for f in r.json()["feedbacks"]]) == (2, [("맛있어요", False)] * 2)
+    assert c.get("/api/owner/reports/2026-12-16/dinner", headers=one["auth"]).status_code == 404  # 담긴 의견이 다 빠졌다
+    assert c.get("/api/owner/reports/2026-12-16/lunch", headers=six["auth"]).status_code == 404  # 남의 식당
+    assert c.get("/api/owner/reports/2026-12-16/brunch", headers=one["auth"]).status_code == 422
+
+
+def test_first_deploy_fills_past_reports_once(ctx):
+    """리포트 표를 처음 만들 때 예전 의견으로 지난 리포트를 채우고, 알린 것으로 적는다"""
+    c, cafs = ctx
+    one = cafs["1호관"]
+    now = datetime.now(KST)
+    old = feedback(one["id"], "lunch", created_at=now - timedelta(days=2))
+    sent_today = feedback(one["id"], "breakfast", created_at=now)
+    feedback(one["id"], "dinner", created_at=now)  # 오늘 아직 리포트 알림이 안 간 끼니는 서버가 끼니가 끝나면 만든다
+    with connect() as db:
+        db.execute("INSERT INTO push_sent (key) VALUES (%s)", (f"report:{one['id']}:{now.date()}:breakfast",))
+    init_schema()
+    feedback(one["id"], "lunch", created_at=now - timedelta(days=3))
+    init_schema()  # 리포트가 이미 있으면 다시 채우지 않는다
+    with connect() as db:
+        rows = db.execute("SELECT f.id, r.status, r.notified_at FROM feedbacks f JOIN meal_reports r ON r.id = f.report_id").fetchall()
+    assert {r["id"] for r in rows} == {old, sent_today}
+    assert all(r["status"] == "ready" and r["notified_at"] for r in rows)
 
 
 def test_menu_reminders_30_and_15_minutes_before(ctx, fcm):
