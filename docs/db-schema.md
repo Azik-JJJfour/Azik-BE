@@ -16,6 +16,8 @@ erDiagram
     cafeterias ||--o{ meal_hours : "끼니별 운영 시간"
     menu_items ||--o{ sold_outs : "품절 기록"
     cafeterias ||--o{ notices : "긴급공지"
+    cafeterias ||--o{ meal_reports : "끼니 리포트"
+    meal_reports ||--o{ feedbacks : "리포트에 담긴 의견"
 
     cafeterias {
         int id PK
@@ -60,6 +62,18 @@ erDiagram
         text status
         timestamptz created_at
         timestamptz shown_at
+        int report_id FK
+        bool added_late
+    }
+    meal_reports {
+        int id PK
+        int cafeteria_id FK
+        date date
+        text meal_type
+        text status
+        timestamptz closes_at
+        timestamptz generated_at
+        timestamptz notified_at
     }
     chat_usage {
         text client_id PK
@@ -189,6 +203,8 @@ erDiagram
 | shown_at | timestamptz | NULL 허용 | 반영된 의견이 식당 화면에 처음 보인 시각. 이 날짜가 지나면 식당 화면에서 빠진다 |
 | sheet_stale | boolean | NOT NULL, 기본 false | 디스코드 버튼으로 바꾼 상태를 시트에 아직 못 썼으면 true. 동기화가 시트의 옛 값으로 되돌리지 않고 시트를 DB에 맞춘다 (`owner_requests`에도 있음) |
 | sheet_written_at | timestamptz | NULL 허용 | 버튼으로 바꾼 상태를 시트에 쓴 시각. 그보다 먼저 읽어 둔 시트 값으로는 DB를 바꾸지 않는다 (`owner_requests`에도 있음) |
+| report_id | int | FK → meal_reports, NULL 허용 | 이 의견이 담긴 끼니 리포트 (아래 11번). 반영된 식당 의견만 담긴다 |
+| added_late | boolean | NOT NULL, 기본 false | 리포트를 확정한 뒤에 반영되어 늦게 담긴 의견 |
 
 - CHECK: `kind = 'cafeteria'`이면 `cafeteria_id`가 반드시 있어야 한다
 - 욕설·인신공격은 저장할 때 바로 `blocked`로 적는다 (지우지 않고 기록은 남김)
@@ -280,8 +296,27 @@ erDiagram
 | updated_at | timestamptz | | |
 
 - 앱을 지웠거나 알림을 끈 기기는 FCM이 `UNREGISTERED`로 답하면 지운다
-- `push_sent(key, at)`: 보낸 알림 이름(`photo:3:2026-12-18:lunch`, `report:…`, `remind:…`). 보내기 전에 먼저 적어서 같은 알림을 두 번 보내지 않는다. 이틀 지나면 지운다
-- `feedbacks.pushed_at`: 반영된 의견을 사장님께 알린 시각. 비어 있으면 다음 확인(1분마다) 때 알린다
+- `push_sent(key, at)`: 보낸 알림 이름(`photo:3:2026-12-18:lunch`, `remind:…`). 보내기 전에 먼저 적어서 같은 알림을 두 번 보내지 않는다. 이틀 지나면 지운다. 끼니 리포트 알림은 `meal_reports.notified_at`으로 본다
+- 학생 의견은 하나씩 알리지 않고 끼니 리포트로 묶어 알린다. 그래서 예전 `feedbacks.pushed_at` 칸은 지웠다
+
+## 11. `meal_reports` — 끼니 리포트
+
+(식당, 날짜, 끼니)마다 한 줄. 그 끼니에 반영된 학생 의견을 묶어 사장님께 한 번 알린다. 서버가 1분마다 만들고 확정한다 (`app/push.py`, 순서는 `api-spec.md`의 `PUT /api/owner/push` 참고).
+
+| 칸 | 형식 | 제약 | 설명 |
+|---|---|---|---|
+| id | serial | PK | |
+| cafeteria_id | int | FK → cafeterias | |
+| date | date | NOT NULL | 끼니 날짜. 의견은 학생이 쓴 한국 날짜(`created_at`)로 묶는다 |
+| meal_type | text | NOT NULL | |
+| status | text | NOT NULL, 기본 `collecting` | `collecting` 끝난 끼니의 운영진 검토를 기다림 · `ready` 반영된 의견이 담김 · `empty` 확정했지만 담긴 의견이 없음 (나중에 반영되면 `ready`) |
+| closes_at | timestamptz | NOT NULL | 끼니가 끝난 시각 (`meal_hours.close_time`) |
+| generated_at | timestamptz | NULL 허용 | 확정한 시각 |
+| notified_at | timestamptz | NULL 허용 | 사장님께 알린 시각. 끝난 지 6시간이 넘어 알리지 않고 넘긴 리포트도 적는다 |
+
+- UNIQUE (cafeteria_id, date, meal_type): 같은 끼니 리포트는 하나
+- 리포트의 의견 수는 담긴 의견(`feedbacks.report_id`) 중 지금도 `accepted`인 것. 운영진이 나중에 반영을 거두면 빠진다
+- 표를 처음 만들 때 한 번, 예전에 반영된 의견으로 지난 리포트를 채운다 (어제까지의 끼니와, 오늘 이미 리포트 알림을 보낸 끼니). 알린 것으로 적는다
 
 ## 시드 데이터 (처음에 넣어둘 것)
 
