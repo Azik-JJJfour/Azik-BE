@@ -183,5 +183,40 @@ CREATE TABLE IF NOT EXISTS push_sent (
     key text PRIMARY KEY,
     at  timestamptz NOT NULL DEFAULT now()
 );
--- 반영된 의견을 사장님께 알린 시각. 비어 있으면 다음 확인 때 알린다
-ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS pushed_at timestamptz;
+-- 의견마다 바로 보내던 사장님 알림은 끼니 리포트 알림으로 바꿨다 (meal_reports). 그때 쓰던 칸을 지운다
+ALTER TABLE feedbacks DROP COLUMN IF EXISTS pushed_at;
+
+-- 끼니 리포트: (식당, 날짜, 끼니)마다 한 줄. 끼니가 끝나고 30분 뒤 서버가 만들고, 운영진 검토가 끝나면 확정해서 사장님께 알린다 (app/push.py)
+-- collecting: 끝난 끼니의 검토를 기다리는 중 · ready: 반영된 의견이 담김 · empty: 확정했지만 담긴 의견이 없음 (나중에 반영되면 ready)
+CREATE TABLE IF NOT EXISTS meal_reports (
+    id           serial PRIMARY KEY,
+    cafeteria_id int NOT NULL REFERENCES cafeterias,
+    date         date NOT NULL,
+    meal_type    text NOT NULL CHECK (meal_type IN ('simple', 'breakfast', 'lunch', 'lunch2', 'dinner')),
+    status       text NOT NULL DEFAULT 'collecting' CHECK (status IN ('collecting', 'ready', 'empty')),
+    closes_at    timestamptz NOT NULL,  -- 끼니가 끝난 시각
+    generated_at timestamptz,           -- 확정한 시각
+    notified_at  timestamptz,           -- 사장님께 알린 시각 (알리지 않고 넘긴 옛 리포트도 적는다). 비어 있으면 다음 확인 때 알린다
+    UNIQUE (cafeteria_id, date, meal_type)
+);
+-- 의견이 담긴 리포트. 확정한 뒤 반영된 의견은 added_late
+ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS report_id int REFERENCES meal_reports ON DELETE SET NULL;
+ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS added_late boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS feedbacks_report ON feedbacks (report_id);
+CREATE INDEX IF NOT EXISTS feedbacks_cafeteria_created ON feedbacks (cafeteria_id, created_at);
+
+-- 리포트 표를 처음 만들 때 한 번만: 예전에 반영된 의견으로 지난 리포트를 채운다 (보관함이 비지 않게).
+-- 어제까지의 끼니와, 오늘 이미 리포트 알림을 보낸 끼니(push_sent의 report:…)만. 알림은 이미 갔거나 지난 것이라 알린 것으로 적는다
+WITH made AS (
+    INSERT INTO meal_reports (cafeteria_id, date, meal_type, status, closes_at, generated_at, notified_at)
+    SELECT cafeteria_id, day, meal_type, 'ready', max(created_at), now(), now()
+    FROM (SELECT cafeteria_id, created_at::date AS day, meal_type, created_at FROM feedbacks
+          WHERE kind = 'cafeteria' AND status = 'accepted' AND meal_type IS NOT NULL AND NOT EXISTS (SELECT 1 FROM meal_reports)) f
+    WHERE day < current_date OR EXISTS (SELECT 1 FROM push_sent WHERE key = format('report:%s:%s:%s', cafeteria_id, day, meal_type))
+    GROUP BY cafeteria_id, day, meal_type
+    ON CONFLICT DO NOTHING
+    RETURNING id, cafeteria_id, date, meal_type
+)
+UPDATE feedbacks f SET report_id = m.id FROM made m
+WHERE f.cafeteria_id = m.cafeteria_id AND f.meal_type = m.meal_type AND f.created_at::date = m.date
+  AND f.kind = 'cafeteria' AND f.status = 'accepted' AND f.report_id IS NULL;

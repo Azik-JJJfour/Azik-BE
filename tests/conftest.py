@@ -2,6 +2,8 @@ import os
 
 # app.db 는 처음 불릴 때 DATABASE_URL 을 읽는다. 어떤 테스트 파일이 먼저 app 을 불러도 테스트 DB를 쓰도록 가장 먼저 맞춘다
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///azik_test")
+# 서버가 1분마다 도는 리포트·알림 확인을 끈다. 테스트가 push.tick을 정해진 시각으로 직접 부른다
+os.environ["BACKGROUND_TICK"] = "0"
 
 from types import SimpleNamespace  # noqa: E402
 from urllib.parse import unquote  # noqa: E402
