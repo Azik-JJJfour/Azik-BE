@@ -5,6 +5,7 @@ import os
 from functools import cache
 
 import anthropic
+import pydantic
 from fastapi import HTTPException
 
 from app import photos
@@ -20,6 +21,14 @@ LONG_TIMEOUT_S = 120  # 한 주치 식단표는 옮겨 적을 글이 많아 오�
 # 큰 모델이 거절(refusal)하면 서버가 같은 요청을 알맞은 다른 클로드 모델로 다시 묻는다 (하이쿠는 이 기능이 없다)
 FALLBACK = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
 log = logging.getLogger(__name__)
+BUSY = "AI가 잠시 응답하지 않아요. 조금 뒤에 다시 해 주세요."
+
+
+class Unusable(HTTPException):
+    """클로드가 답은 했지만 쓸 수 없는 답(거절, max_tokens로 잘림, 빈 답)이라 503. 닿지 않은 것과 달리 요금이 든다"""
+
+    def __init__(self):
+        super().__init__(503, BUSY)
 
 
 @cache
@@ -41,7 +50,7 @@ def _content(contents: str | list[tuple[bytes, str]]):
 
 def ask(contents: str | list[tuple[bytes, str]], system: str, schema=None, *, long: bool = False):
     """클로드에 묻고 답을 돌려준다. contents는 글 또는 사진 [(내용, 종류)]. schema(pydantic)를 주면 그 모양으로 읽은 값을, 아니면 글을 돌려준다.
-    long은 메뉴판 읽기처럼 오래 걸리는 일. 실패하거나 거절하면 503."""
+    long은 메뉴판 읽기처럼 오래 걸리는 일. 닿지 않으면 503, 답을 쓸 수 없으면(거절·잘림) Unusable(503)."""
     model = LONG_MODEL if long else LIGHT_MODEL
     options = {"output_format": schema} if schema else {}
     if model.startswith(("claude-opus", "claude-fable", "claude-sonnet")):
@@ -57,7 +66,11 @@ def ask(contents: str | list[tuple[bytes, str]], system: str, schema=None, *, lo
         )
     except anthropic.APIError as e:
         log.warning("클로드 %s 실패: %s", model, e)
-        raise HTTPException(503, "AI가 잠시 응답하지 않아요. 조금 뒤에 다시 해 주세요.")
+        raise HTTPException(503, BUSY)
+    except pydantic.ValidationError:
+        # parse는 답을 받자마자 schema로 읽어서, 거절 문장이나 max_tokens로 잘린 JSON이면 아래 stop_reason을 보기 전에 여기로 온다
+        log.warning("클로드 %s의 답을 schema로 읽지 못함 (거절했거나 답이 잘림)", model)
+        raise Unusable()
     if r.stop_reason in ("refusal", "max_tokens"):
         log.warning("클로드 %s가 끝까지 답하지 않음: %s", model, r.stop_reason)
     elif schema and r.parsed_output is not None:
@@ -66,4 +79,4 @@ def ask(contents: str | list[tuple[bytes, str]], system: str, schema=None, *, lo
         text = "".join(b.text for b in r.content if b.type == "text").strip()
         if text:
             return text
-    raise HTTPException(503, "AI가 잠시 응답하지 않아요. 조금 뒤에 다시 해 주세요.")
+    raise Unusable()

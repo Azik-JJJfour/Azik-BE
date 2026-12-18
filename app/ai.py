@@ -37,10 +37,14 @@ FILTER_PROMPT = """너는 대학 식당 의견함의 1차 필터다. 학생이 �
 
 
 def is_abusive(content: str) -> bool | None:
-    """욕설·인신공격이면 True. AI가 응답하지 않으면 None (사람이 시트에서 한 번 더 본다)."""
+    """욕설·인신공격이면 True. AI가 응답하지 않거나 어떤 이유로든 실패하면 None (사람이 시트에서 한 번 더 본다).
+    필터가 실패했다고 학생 의견을 잃으면 안 되므로 모든 오류를 여기서 멈춘다."""
     try:
         return _ask(content, FILTER_PROMPT, _Verdict).abusive
     except HTTPException:
+        return None
+    except Exception:
+        log.exception("의견 필터 실패, 필터 없이 저장함")
         return None
 
 

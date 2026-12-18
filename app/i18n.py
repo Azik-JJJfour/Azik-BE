@@ -11,6 +11,7 @@ from typing import Iterable, Literal
 from fastapi import HTTPException
 
 from app import ai
+from app.claude import Unusable
 from app.db import connect
 
 log = logging.getLogger(__name__)
@@ -140,6 +141,11 @@ def ensure(texts: Iterable[str | None], kind: Kind) -> None:
             chunk = todo[start:start + size]
             try:
                 rows = ai.translate(chunk, kind)
+            except Unusable:
+                # 답은 받았지만 거절했거나 잘렸다 (요금은 들었다). 화면을 열 때마다 다시 묻지 않게 RETRY_S 뒤에 다시 맡긴다
+                log.warning("번역 답을 쓸 수 없음, %d초 뒤 다시 시도: %d개", RETRY_S, len(chunk))
+                _retry_at.update(dict.fromkeys(chunk, monotonic() + RETRY_S))
+                continue
             except HTTPException:
                 log.warning("번역 실패, 다음에 다시 시도: %d개", len(chunk))
                 continue
