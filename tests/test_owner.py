@@ -1,6 +1,7 @@
 import io
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import parse_qs
@@ -331,6 +332,18 @@ def test_save_menus_keeps_unchanged_items(ctx):
     c.delete(f"/api/owner/sold-outs/{item}", headers=six["auth"])
 
 
+def test_save_menus_twice_at_once_does_not_double(ctx):
+    """두 기기에서 같은 날 메뉴를 동시에 저장해도 메뉴가 두 벌로 겹치지 않는다."""
+    c, cafs = ctx
+    six = cafs["6호관"]
+    for day in (f"2026-04-{n:02}" for n in range(1, 6)):  # 우연히 어긋나 통과하지 않게 여러 번
+        body = {"items": [{"date": day, "meal_type": "lunch", "name": n} for n in ("카레", "김치")]}
+        with ThreadPoolExecutor(2) as pool:
+            sent = [pool.submit(c.put, "/api/owner/menus", json=body, headers=six["auth"]) for _ in range(2)]
+        assert [s.result().status_code for s in sent] == [200, 200]
+        assert [i["name"] for i in menus_of(c, six["id"], day)["lunch"]] == ["카레", "김치"]
+
+
 def test_save_menus_rules(ctx, one_without_simple):
     c, cafs = ctx
     item = {"date": "2026-03-02", "meal_type": "lunch", "name": "x"}
@@ -497,6 +510,102 @@ def test_owner_feedbacks_shows_accepted_once_a_day(ctx):
     assert c.get("/api/owner/feedbacks").status_code == 401
 
 
+@pytest.fixture
+def add_feedback(ctx):
+    """교수회관 의견을 원하는 날짜로 넣고, 다른 테스트에 남지 않게 끝나면 지운다."""
+    ids = []
+
+    def add(content, *, cafeteria="교수회관", kind="cafeteria", status="accepted", created_at="2026-01-01 12:00+09", shown_at=None):
+        with connect() as conn:
+            ids.append(conn.execute(
+                """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status, created_at, shown_at)
+                   VALUES (%s, %s, 'lunch', %s, 'web', %s, %s, %s) RETURNING id""",
+                (kind, ctx[1][cafeteria]["id"], content, status, created_at, shown_at)).fetchone()["id"])
+        return ids[-1]
+
+    yield add
+    with connect() as conn:
+        conn.execute("DELETE FROM feedbacks WHERE id = ANY(%s)", (ids,))
+
+
+def shown_at_of(feedback_id):
+    with connect() as conn:
+        return conn.execute("SELECT shown_at FROM feedbacks WHERE id = %s", (feedback_id,)).fetchone()["shown_at"]
+
+
+def test_owner_feedbacks_recent_days(ctx, add_feedback):
+    c, cafs = ctx
+    ago = lambda n: today() - timedelta(days=n)
+    add_feedback("7일 전 밤에 봄", shown_at=f"{ago(7)} 23:59+09")
+    add_feedback("6일 전 새벽에 봄", shown_at=f"{ago(6)} 00:00+09", created_at="2026-01-02 12:00+09")
+    add_feedback("어제 봄", shown_at=f"{ago(1)} 12:00+09", created_at="2026-01-03 12:00+09")
+    new = add_feedback("아직 안 봄", created_at="2026-01-04 12:00+09")  # 쓴 날은 오래전이어도 오늘 처음 보면 오늘 치다
+
+    def get(**params):
+        r = c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params=params)
+        assert r.status_code == 200
+        return r.json()
+
+    week = get(days=7)
+    assert [f["content"] for f in week] == ["6일 전 새벽에 봄", "어제 봄", "아직 안 봄"]
+    assert week[0]["shown_at"] == f"{ago(6)}T00:00:00+09:00"
+    assert week[2]["shown_at"][:10] == str(today()) and shown_at_of(new)  # 처음 보여 준 시각이 적힌다
+    assert [f["content"] for f in get(days=2)] == ["어제 봄", "아직 안 봄"]
+    assert [f["content"] for f in get()] == [f["content"] for f in get(days=1)] == ["아직 안 봄"]
+
+
+@pytest.mark.parametrize("days", [0, 8, "x"])
+def test_owner_feedbacks_days_out_of_range(ctx, days):
+    c, cafs = ctx
+    assert c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params={"days": days}).status_code == 422
+
+
+def test_owner_feedbacks_by_period(ctx, add_feedback, sheet):
+    c, cafs = ctx
+    add_feedback("다음 날 새벽", created_at="2026-01-12 00:00+09")
+    add_feedback("마지막 날 밤", created_at="2026-01-11 23:59+09", shown_at="2026-01-20 09:00+09")
+    first = add_feedback("첫날 새벽", created_at="2026-01-05 00:00+09")
+    add_feedback("전날 밤", created_at="2026-01-04 23:59+09")
+    held = add_feedback("보류됨", created_at="2026-01-06 12:00+09", status="held")
+    add_feedback("서비스 건의", created_at="2026-01-06 12:00+09", kind="service")
+    add_feedback("남의 식당", created_at="2026-01-06 12:00+09", cafeteria="1호관")
+
+    def week():
+        r = c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params={"from": "2026-01-05", "to": "2026-01-11"})
+        assert r.status_code == 200
+        return r.json()
+
+    rows = week()
+    assert [(f["content"], f["shown_at"]) for f in rows] == [("첫날 새벽", None), ("마지막 날 밤", "2026-01-20T09:00:00+09:00")]
+    assert set(rows[0]) == {"id", "meal_type", "content", "created_at", "shown_at"}
+    assert shown_at_of(first) is None  # 기간으로 봐도 '봤음'이 적히지 않는다
+
+    next(r for r in sheet.tabs["학생의견"] if r[0] == held)[7] = "반영"  # 관리자가 방금 반영으로 바꾼 것도 바로 보인다
+    assert [f["content"] for f in week()] == ["첫날 새벽", "보류됨", "마지막 날 밤"]
+
+
+def test_owner_feedbacks_period_rules(ctx):
+    c, cafs = ctx
+
+    def get(**params):
+        params = {k.strip("_"): v for k, v in params.items()}  # from은 파이썬 예약어라 from_으로 받는다
+        return c.get("/api/owner/feedbacks", headers=cafs["교수회관"]["auth"], params=params)
+
+    assert get(from_="2026-01-01", to="2026-01-31").status_code == 200  # 31일까지 된다
+    assert get(from_="2026-01-05", to="2026-01-05").status_code == 200  # 하루만도 된다
+    for bad in (
+        {"from_": "2026-01-01"},
+        {"to": "2026-01-01"},
+        {"from_": "2026-01-02", "to": "2026-01-01"},
+        {"from_": "2026-01-01", "to": "2026-02-01"},  # 32일
+        {"from_": "2026-01-01", "to": "2026-01-07", "days": 1},  # 기본값과 같아도 함께 보내면 안 된다
+        {"from_": "2026-01-01", "days": 7},
+    ):
+        r = get(**bad)
+        assert r.status_code == 400 and isinstance(r.json()["detail"], str), bad
+    assert get(from_="2026-13-01", to="2026-01-07").status_code == 422  # 없는 날짜
+
+
 # ---------- 의견 1차 필터 ----------
 
 def status_of(feedback_id):
@@ -579,7 +688,7 @@ def test_menu_parse(ctx, ai, one_without_simple):
 
 
 def test_menu_parse_keeps_log(ctx, ai, fake_s3, monkeypatch):
-    """들어온 사진·글과 AI 초안을 S3 parse-logs/ 에 남긴다. 저장이 안 돼도 초안은 그대로 돌려준다."""
+    """들어온 사진·글과 AI 초안을 S3 photos/parse-logs/ 에 남긴다. 저장이 안 돼도 초안은 그대로 돌려준다."""
     c, cafs = ctx
     one = cafs["1호관"]
     saved = {}
@@ -589,7 +698,7 @@ def test_menu_parse_keeps_log(ctx, ai, fake_s3, monkeypatch):
     assert c.post("/api/owner/menus/parse", files=[("image", ("a.jpg", JPG)), ("image", ("b.png", PNG))],
                   headers=one["auth"]).status_code == 200
     keys = sorted(saved)
-    assert all(k.startswith(f"parse-logs/{one['id']}/") for k in keys)
+    assert all(k.startswith(f"photos/parse-logs/{one['id']}/") for k in keys)
     assert [k.rsplit("/", 1)[1] for k in keys] == ["1.jpg", "2.png", "draft.json"]
     assert saved[keys[0]] == (JPG, "image/jpeg")
     draft = json.loads(saved[keys[2]][0])

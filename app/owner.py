@@ -7,12 +7,12 @@ import math
 import os
 import secrets
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Annotated, Literal
 
 import bcrypt
 import boto3
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -225,6 +225,8 @@ def save_menus(body: Menus, tasks: BackgroundTasks, cafeteria=Depends(current_ca
     dates = sorted({i.date for i in [*body.items, *notes]} | set(body.dates))
     # 요청에 있는 날짜의 메뉴를 요청대로 바꾼다. 날짜·끼니·이름이 같은 메뉴는 원래 줄(id)을 그대로 써서
     # 점심 중에 오타 하나를 고쳐 다시 저장해도 나머지 메뉴의 품절 표시가 남는다. 요청에 없는 메뉴만 지운다 (그 품절 기록도 같이)
+    # 두 기기에서 동시에 저장하면 서로의 새 메뉴를 못 보고 두 벌이 되므로, 식당 줄을 잠가 차례로 한다 (NO KEY: 학생 의견 저장은 막지 않는다)
+    db.execute("SELECT 1 FROM cafeterias WHERE id = %s FOR NO KEY UPDATE", (cafeteria["id"],))
     old = {}  # (날짜, 끼니, 이름) → 지금 있는 id들
     for r in db.execute("SELECT id, date, meal_type, name FROM menu_items WHERE cafeteria_id = %s AND date = ANY(%s) ORDER BY id",
                         (cafeteria["id"], dates)):
@@ -293,9 +295,11 @@ def parse_menus(tasks: BackgroundTasks, image: list[UploadFile] | None = File(No
 
 def save_parse_log(cafeteria_id: int, images: list[tuple[bytes, str, str]], text: str | None,
                    items: list[ai.DraftItem], notes: list[ai.DraftNote]) -> None:
-    """메뉴판 읽기에 들어온 사진·글과 AI 초안을 S3 parse-logs/식당/날짜/ 아래에 남긴다.
-    공개 읽기는 photos/만이라 여기는 학생에게 보이지 않는다. 실패해도 사장님 화면에는 영향이 없다."""
-    folder = f"parse-logs/{cafeteria_id}/{today().isoformat()}/{int(time.time())}-{secrets.token_hex(3)}"
+    """메뉴판 읽기에 들어온 사진·글과 AI 초안을 S3 photos/parse-logs/식당/날짜/ 아래에 남긴다.
+    서버(EC2 IAM 역할)는 photos/ 아래에만 쓸 수 있어서 따로 parse-logs/에 두면 저장이 실패한다.
+    photos/는 공개 읽기라, 폴더 이름 끝에 긴 무작위 글자를 붙여 주소를 짐작할 수 없게 한다 (버킷 목록은 공개가 아니다).
+    실패해도 사장님 화면에는 영향이 없다."""
+    folder = f"photos/parse-logs/{cafeteria_id}/{today().isoformat()}/{int(time.time())}-{secrets.token_hex(16)}"
     draft = {"text": text, "items": [i.model_dump(mode="json") for i in items],
              "notes": [n.model_dump(mode="json") for n in notes]}
     try:
@@ -365,16 +369,42 @@ def delete_photo(photo_id: int, cafeteria=Depends(current_cafeteria), db=DB):
     return Response(status_code=204)
 
 
+MAX_FEEDBACK_PERIOD = 31  # 기간 조회로 한 번에 볼 수 있는 날 수
+
+
 @router.get("/feedbacks")
-def my_feedbacks(cafeteria=Depends(current_cafeteria), db=DB):
-    """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 오늘 처음 본 것."""
+def my_feedbacks(
+    days: int | None = Query(None, ge=1, le=7, description="최근 며칠 치. 안 보내면 1(오늘)"),
+    start: date | None = Query(None, alias="from"),
+    end: date | None = Query(None, alias="to"),
+    cafeteria=Depends(current_cafeteria),
+    db=DB,
+):
+    """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 최근 days일(오늘 포함) 안에 처음 본 것.
+    from과 to를 주면 학생이 쓴 날이 그 기간인 의견을 돌려주고, '봤음'(shown_at)은 적지 않는다."""
+    by_period = bool(start or end)
+    if by_period:
+        if days is not None:
+            raise HTTPException(400, "기간(from, to)과 days는 함께 쓸 수 없어요. 하나만 골라 주세요.")
+        if not (start and end):
+            raise HTTPException(400, "시작일(from)과 종료일(to)을 모두 보내 주세요.")
+        if start > end:
+            raise HTTPException(400, "시작일이 종료일보다 늦어요. 날짜를 다시 확인해 주세요.")
+        if (end - start).days >= MAX_FEEDBACK_PERIOD:
+            raise HTTPException(400, f"한 번에 {MAX_FEEDBACK_PERIOD}일까지만 볼 수 있어요. 기간을 줄여 주세요.")
+    else:
+        end = today()
+        start = end - timedelta(days=(days or 1) - 1)
     sheets.sync(db)
     mine = "cafeteria_id = %(cid)s AND kind = 'cafeteria' AND status = 'accepted'"
-    p = {"cid": cafeteria["id"], "today": today()}
-    db.execute(f"UPDATE feedbacks SET shown_at = now() WHERE {mine} AND shown_at IS NULL", p)
-    # DB 시간대가 한국 시간이라 shown_at::date가 한국 날짜다
+    p = {"cid": cafeteria["id"], "start": start, "end": end}
+    if not by_period:
+        db.execute(f"UPDATE feedbacks SET shown_at = now() WHERE {mine} AND shown_at IS NULL", p)
+    # DB 시간대가 한국 시간이라 ::date가 한국 날짜다
+    day = "created_at::date" if by_period else "shown_at::date"
     return db.execute(
-        f"SELECT id, meal_type, content, created_at FROM feedbacks WHERE {mine} AND shown_at::date = %(today)s ORDER BY created_at, id", p
+        f"""SELECT id, meal_type, content, created_at, shown_at FROM feedbacks
+            WHERE {mine} AND {day} BETWEEN %(start)s AND %(end)s ORDER BY created_at, id""", p
     ).fetchall()
 
 # ---------- 운영진(JBOB 팀)에게 요청 ----------

@@ -145,9 +145,10 @@ TRANSLATE_PROMPT = {
 
 def translate(texts: list[str], kind: Literal["menu", "text"]) -> list[Translation]:
     """한국어 글 여러 개를 영·중·일로 옮긴다. 받은 글이 아닌 줄은 버린다. AI가 응답하지 않으면 503."""
-    asked = set(texts)
-    result = _ask("\n".join(texts), TRANSLATE_PROMPT[kind], _Translations)
-    return [t for t in result.items if t.ko in asked]
+    # 한 줄에 글 하나로 묻는다. 글 안에 줄바꿈이 있으면(공지) 두 글로 나뉘므로 한 줄로 펴서 묻고, 답에는 원문을 다시 붙인다
+    asked = {" ".join(t.split()): t for t in texts}
+    result = _ask("\n".join(asked), TRANSLATE_PROMPT[kind], _Translations)
+    return [t.model_copy(update={"ko": asked[t.ko]}) for t in result.items if t.ko in asked]
 
 
 # ---------- 챗봇 ----------
