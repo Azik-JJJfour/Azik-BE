@@ -277,9 +277,11 @@ def parse_menus(tasks: BackgroundTasks, image: list[UploadFile] | None = File(No
 
 def save_parse_log(cafeteria_id: int, images: list[tuple[bytes, str, str]], text: str | None,
                    items: list[ai.DraftItem], notes: list[ai.DraftNote]) -> None:
-    """메뉴판 읽기에 들어온 사진·글과 AI 초안을 S3 parse-logs/식당/날짜/ 아래에 남긴다.
-    공개 읽기는 photos/만이라 여기는 학생에게 보이지 않는다. 실패해도 사장님 화면에는 영향이 없다."""
-    folder = f"parse-logs/{cafeteria_id}/{today().isoformat()}/{int(time.time())}-{secrets.token_hex(3)}"
+    """메뉴판 읽기에 들어온 사진·글과 AI 초안을 S3 photos/parse-logs/식당/날짜/ 아래에 남긴다.
+    서버(EC2 IAM 역할)는 photos/ 아래에만 쓸 수 있어서 따로 parse-logs/에 두면 저장이 실패한다.
+    photos/는 공개 읽기라, 폴더 이름 끝에 긴 무작위 글자를 붙여 주소를 짐작할 수 없게 한다 (버킷 목록은 공개가 아니다).
+    실패해도 사장님 화면에는 영향이 없다."""
+    folder = f"photos/parse-logs/{cafeteria_id}/{today().isoformat()}/{int(time.time())}-{secrets.token_hex(16)}"
     draft = {"text": text, "items": [i.model_dump(mode="json") for i in items],
              "notes": [n.model_dump(mode="json") for n in notes]}
     try:
