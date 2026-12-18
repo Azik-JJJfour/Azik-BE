@@ -107,12 +107,12 @@ erDiagram
 
 ## 1. `cafeterias` — 식당
 
-식당 3곳. 처음에 직접 넣어두고(시드 데이터) 서비스에서는 바꾸지 않는다.
+식당 4곳. 처음에 `python -m app.seed`로 넣고(링크·PIN 발급), 사장님 화면에서는 바꾸지 않는다. 끼니·위치·찾아오는 길·이용 안내는 서버가 켜질 때마다 `app/seed.py`의 값으로 맞춘다 (그 파일을 고쳐 배포하면 반영된다).
 
 | 칸 | 형식 | 제약 | 설명 |
 |---|---|---|---|
 | id | serial | PK | |
-| name | text | NOT NULL | 교수회관 / 6호관 / 1호관 |
+| name | text | NOT NULL | 교수회관 / 6호관 / 1호관 / 백두관 |
 | slug | text | UNIQUE, NOT NULL | 식당 고유 링크에 들어가는 긴 무작위 문자열. 예: `/owner/login/k3f9x2...` |
 | pin_hash | text | NOT NULL | PIN 6자리(숫자)를 그대로 저장하지 않고 암호화(bcrypt)해서 저장 |
 | menu_fixed | boolean | NOT NULL, 기본 false | true = 교수회관. 메뉴·사진 등록 화면 없음 |
@@ -121,8 +121,8 @@ erDiagram
 | open_weekdays | smallint[] | NOT NULL | 고정 메뉴(`date = NULL`)를 보여줄 요일. 1=월 … 7=일. 날짜별로 등록한 메뉴에는 쓰지 않는다 (등록 안 한 날 = 메뉴 없음) |
 | pin_fail_count | int | NOT NULL, 기본 0 | PIN 연속 실패 횟수 |
 | pin_locked_until | timestamptz | NULL 허용 | 5번 틀리면 5분 잠금. 잠금이 끝나는 시각 |
-| location | text | NULL 허용 | 화면에 보여줄 위치. 예: "학생생활관 6호관 F동 지하 1층" |
-| directions | text | NULL 허용 | 찾아오는 길. 예: "GS25 편의점 안쪽" |
+| location | text | NULL 허용 | 화면에 보여줄 위치. 건물만 짧게. 예: "학생생활관 6호관" (층은 `directions`에 적는다) |
+| directions | text | NULL 허용 | 찾아오는 길. 예: "지하 1층, GS25 편의점 안쪽" |
 | info | text[] | NOT NULL, 기본 `{}` | 이용 안내 줄들 (결제 방법, 외부인 이용, 문의처 등). 값은 `app/seed.py`의 `INFO` |
 
 > PIN은 6자리라도 경우의 수가 100만 개뿐이다. 잠금이 없으면 프로그램으로 금방 다 맞혀볼 수 있어서 잠금 칸을 둔다.
@@ -142,7 +142,7 @@ erDiagram
 | corner | text | NULL 허용 | 코너 이름. 교수회관 "돌담 밥상" / "돌담 국수"만 쓴다 |
 
 - 색인(index): `(cafeteria_id, date)` — "이 식당 이 날짜 메뉴"를 빨리 찾기 위해
-- 1호관·6호관이 메뉴를 다시 등록하면, 그 **날짜의 메뉴를 전부 지우고 새로 넣는다** (지워진 메뉴의 품절 기록도 같이 지워짐 → `ON DELETE CASCADE`)
+- 1호관·6호관·백두관이 메뉴를 다시 등록하면 그 날짜의 메뉴를 요청대로 바꾼다. 날짜·끼니·이름이 같은 메뉴는 **원래 행(id)을 그대로 두어** 품절 기록이 남고, 요청에서 빠졌거나 이름이 바뀐 메뉴만 지운다 (그 메뉴의 품절 기록도 같이 지워짐 → `ON DELETE CASCADE`)
 
 ## 3. `sold_outs` — 품절 + 긴급공지
 
@@ -199,7 +199,7 @@ erDiagram
 | source | text | NOT NULL, `web` / `mcp` | 들어온 경로 |
 | status | text | NOT NULL, 기본 `pending` | `pending` 대기 · `blocked` 차단(욕설) · `held` 보류 · `accepted` 반영 |
 | created_at | timestamptz | NOT NULL, 기본 now() | |
-| reviewed_at | timestamptz | NULL 허용 | 서버가 시트에서 보류/반영 결정을 읽어온 시각 |
+| reviewed_at | timestamptz | NULL 허용 | 운영진의 결정(보류·반영·차단)이 DB에 들어온 시각. 시트에서 읽어 왔거나 디스코드 버튼을 누른 때 |
 | shown_at | timestamptz | NULL 허용 | 반영된 의견이 식당 화면에 처음 보인 시각. 이 날짜가 지나면 식당 화면에서 빠진다 |
 | sheet_stale | boolean | NOT NULL, 기본 false | 디스코드 버튼으로 바꾼 상태를 시트에 아직 못 썼으면 true. 동기화가 시트의 옛 값으로 되돌리지 않고 시트를 DB에 맞춘다 (`owner_requests`에도 있음) |
 | sheet_written_at | timestamptz | NULL 허용 | 버튼으로 바꾼 상태를 시트에 쓴 시각. 그보다 먼저 읽어 둔 시트 값으로는 DB를 바꾸지 않는다 (`owner_requests`에도 있음) |

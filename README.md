@@ -9,7 +9,7 @@
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 createdb azik            # 로컬 PostgreSQL 15 이상
-.venv/bin/python -m app.seed   # 식당 3곳 + 고정 메뉴. 식당 링크와 PIN이 출력되니 꼭 적어둘 것 (다시 실행하면 위치·운영 시간만 맞춤)
+.venv/bin/python -m app.seed   # 식당 4곳 + 고정 메뉴. 식당 링크와 PIN이 출력되니 꼭 적어둘 것 (다시 실행하면 위치·운영 시간만 맞춤)
 ```
 
 다른 DB를 쓰려면 `DATABASE_URL` 환경변수를 준다. 예: `DATABASE_URL=postgresql://user:pw@host/azik`
@@ -28,7 +28,7 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 - 클로드: `CLAUDE_API_KEY`가 필요하다 (Claude Console에서 발급). 비용을 줄이려고 메뉴판 읽기는 `CLAUDE_MODEL`(기본 `claude-opus-5-5`, 충분히 생각), 챗봇·의견 필터는 `CLAUDE_LIGHT_MODEL`(기본 `claude-haiku-5-5`, 짧게 생각)로 묻는다. 큰 모델이 거절하면 서버가 다른 클로드 모델로 다시 묻는다.
 - 제미나이: `GEMINI_API_KEY`가 필요하다 (Google AI Studio에서 발급). 모델은 `GEMINI_MODEL`로 바꿀 수 있다. 쉼표로 여러 개를 적으면 앞 모델이 붐비거나 한도가 찼을 때 다음 모델로 넘어간다 (기본 `gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite`).
 
-열쇠가 없거나 AI가 응답하지 않으면 챗봇·메뉴판 읽기는 `503`, 의견은 필터 없이 `pending`으로 저장된다.
+열쇠가 없거나 AI가 응답하지 않으면(거절하거나 답이 잘려 쓸 수 없는 답도 같다) 챗봇·메뉴판 읽기는 `503`, 의견은 필터 없이 `pending`으로 저장된다.
 
 챗봇 하루 한도가 비정상적으로 빨리 줄면(10분에 50개, `CHAT_RUSH_PER_10MIN`) 그날은 봇 확인을 거치게 하려면 Cloudflare Turnstile 열쇠가 필요하다.
 Cloudflare 대시보드 → Turnstile에서 위젯을 만들고(호스트 이름에 화면 주소를 넣는다) `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`를 적는다. 둘 중 하나라도 없으면 봇 확인 없이 돈다.
