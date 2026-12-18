@@ -17,7 +17,7 @@ createdb azik            # 로컬 PostgreSQL 15 이상
 운영 서버에서는 식당 로그인 토큰용 비밀 열쇠 `SECRET_KEY`도 꼭 준다 (`python3 -c "import secrets; print(secrets.token_hex(32))"`로 만들기).
 없으면 서버를 켤 때마다 열쇠가 바뀌어 식당이 다시 로그인해야 한다.
 
-음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`(`azik-food-photos-jnu`, 서울 지역, `photos/` 폴더만 공개 읽기), `AWS_REGION`(기본 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
+음식 사진을 올리려면 S3 설정이 필요하다: `S3_BUCKET`(운영은 `azik-food-photos-syd`, 시드니 지역, `photos/` 폴더만 공개 읽기), `AWS_REGION`(운영은 `ap-southeast-2`. 비우면 `ap-northeast-2`), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`. 접근 키는 로컬 개발에서만 쓴다. 운영 서버(EC2, 시드니)는 인스턴스에 붙인 IAM 역할로 접근해서 키를 두지 않고, 이 역할은 버킷의 `photos/` 아래에만 쓸 수 있다.
 
 메뉴판 읽기(`POST /api/owner/menus/parse`)에 들어온 사진·글과 AI 초안은 같은 버킷의 `photos/parse-logs/식당id/날짜/시각-무작위/` 아래에 남는다. 서버 IAM 역할이 `photos/` 아래에만 쓸 수 있어서 여기에 둔다. `photos/`는 공개 읽기지만 폴더 이름 끝의 무작위 32글자 때문에 주소를 짐작할 수 없고, 버킷 목록은 공개가 아니다. 메뉴가 엉뚱한 끼니로 들어갔을 때 원인을 찾는 용도라, 버킷 수명 주기 규칙으로 `photos/parse-logs/`를 30일 뒤 지운다.
 접속 키 파일(`*accessKeys.csv`)은 깃에 올라가지 않게 막아 두었다. 절대 커밋하지 말 것.
