@@ -1,10 +1,12 @@
 import os
+from datetime import date
 
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql:///azik_test")
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app import main
 from app.db import connect, init_schema
 from app.main import app
 from app.seed import seed
@@ -33,6 +35,12 @@ def client():
         conn.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name) VALUES (%s, %s, 'lunch', '제육정식')", (one, TUE))
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def school_day(monkeypatch):
+    """오늘을 학기 중 평일로 고정한다. 공휴일·방학에 테스트를 돌려도(배포도 이 테스트를 거친다) 운영 시간이 그대로 나오게"""
+    monkeypatch.setattr(main, "today", lambda: date.fromisoformat(TUE))
 
 
 def meals_of(body, name, day=0):
@@ -181,3 +189,47 @@ def test_cors_allows_frontend(client):
     assert r.status_code == 200
     assert r.headers["access-control-allow-origin"] == "*"
     assert "x-client-id" in r.headers["access-control-allow-headers"].lower()
+
+
+# ---------- 쉬는 날 (seed.py HOLIDAYS · VACATION) ----------
+
+XMAS, VACATION_TUE, TERM_TUE = "2026-12-25", "2026-12-29", "2026-12-15"
+
+
+def hours_today(client, monkeypatch, day):
+    """오늘이 day일 때 GET /api/cafeterias 의 {식당: {끼니: 요일들}}"""
+    monkeypatch.setattr(main, "today", lambda: date.fromisoformat(day))
+    return {c["name"]: {h["meal_type"]: h["weekdays"] for h in c["meal_hours"]} for c in client.get("/api/cafeterias").json()}
+
+
+def test_fixed_menu_is_hidden_on_holidays(client):
+    """성탄절은 금요일이지만 교수회관이 쉰다. 고정 메뉴 대신 휴무 안내만 나온다"""
+    lunch = meals_of(client.get("/api/menus", params={"date": XMAS}).json(), "교수회관")["lunch"]
+    assert (lunch["items"], lunch["note"]) == ([], "공휴일 휴무")
+
+
+def test_vacation_meals_say_they_are_off(client):
+    """백두관은 방학에 일품·석식만 쉰다. 학기 중에는 안내가 없다"""
+    off = meals_of(client.get("/api/menus", params={"date": VACATION_TUE}).json(), "백두관")
+    assert {m: v["note"] for m, v in off.items()} == {"lunch2": "방학 중 미운영", "dinner": "방학 중 미운영"}
+    assert meals_of(client.get("/api/menus", params={"date": TERM_TUE}).json(), "백두관") == {}
+
+
+def test_registered_menu_wins_over_closed_note(client, monkeypatch):
+    """쉬는 날로 적혀 있어도 식당이 메뉴를 올렸으면 여는 것이다"""
+    with connect() as conn:
+        bid = conn.execute("SELECT id FROM cafeterias WHERE name = '백두관'").fetchone()["id"]
+        conn.execute("INSERT INTO menu_items (cafeteria_id, date, meal_type, name) VALUES (%s, '2026-12-30', 'dinner', '카레')", (bid,))
+    dinner = meals_of(client.get("/api/menus", params={"date": "2026-12-30"}).json(), "백두관")["dinner"]
+    assert ([i["name"] for i in dinner["items"]], dinner["note"]) == (["카레"], None)
+    assert hours_today(client, monkeypatch, "2026-12-30")["백두관"] == {"lunch": [1, 2, 3, 4, 5], "lunch2": [1, 2, 4], "dinner": [1, 2, 3, 4]}
+
+
+def test_meal_hours_skip_today_when_closed(client, monkeypatch):
+    """화면은 meal_hours의 요일로 '운영 중'을 정하므로, 오늘 쉬는 끼니는 오늘 요일을 뺀다"""
+    xmas = hours_today(client, monkeypatch, XMAS)
+    assert xmas["교수회관"] == {"lunch": [1, 2, 3, 4]}
+    assert all(5 not in days for days in xmas["1호관"].values())
+    assert 5 in xmas["6호관"]["dinner"]  # 공휴일에 쉰다고 확인되지 않은 식당은 그대로
+    assert hours_today(client, monkeypatch, VACATION_TUE)["백두관"] == {"lunch": [1, 2, 3, 4, 5], "lunch2": [1, 3, 4], "dinner": [1, 3, 4]}
+    assert hours_today(client, monkeypatch, TERM_TUE)["백두관"]["dinner"] == [1, 2, 3, 4]

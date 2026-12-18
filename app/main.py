@@ -56,6 +56,13 @@ def list_cafeterias(tasks: BackgroundTasks, lang: i18n.Lang | None = None, db=DB
     ).fetchall()
     for r in rows:
         r["close_time"] = r["close_time"].strftime("%H:%M")
+    # 화면은 meal_hours의 요일로 '운영 중'을 정하므로, 오늘 쉬는 끼니는 오늘 요일을 뺀다. 식당이 오늘 메뉴를 올렸으면 여는 것이다
+    day = today()
+    served = {(m["cafeteria_id"], m["meal_type"]) for m in db.execute("SELECT cafeteria_id, meal_type FROM menu_items WHERE date = %s", (day,))}
+    for r in rows:
+        for h in r["meal_hours"]:
+            if seed.off_note(r["name"], day, h["meal_type"]) and (r["id"], h["meal_type"]) not in served:
+                h["weekdays"] = [w for w in h["weekdays"] if w != day.isoweekday()]
     if lang:
         # 번역은 *_tr 칸에 따로 넣는다. 원문은 그대로 두어 한국어 이름을 함께 보여줄 수 있게 한다
         tr = i18n.Lookup(db, lang, {"text": i18n.cafeteria_texts(db)})
@@ -132,9 +139,13 @@ def get_menus(
                     continue
                 mine = [i for i in items if i["cafeteria_id"] == c["id"] and i["meal_type"] == mt]
                 todays = [i for i in mine if i["date"] == d]
-                if open_today:
+                off = seed.off_note(c["name"], d, mt) if open_today else None  # 공휴일·방학
+                if off and not todays:
+                    notes.setdefault((c["id"], d, mt), off)  # 식당이 그날 메뉴나 안내를 올렸으면 그것을 따른다
+                fixed_today = open_today and not off
+                if fixed_today:
                     todays += [i for i in mine if i["date"] is None]
-                pics = photos.get((c["id"], d, mt)) or (photos.get((c["id"], None, mt), []) if open_today else [])
+                pics = photos.get((c["id"], d, mt)) or (photos.get((c["id"], None, mt), []) if fixed_today else [])
                 posted = notices.get((c["id"], d, mt), [])
                 note = notes.get((c["id"], d, mt))
                 # 메뉴가 없는 끼니도 공지("오늘 저녁은 쉬어요")나 안내("미운영")가 있으면 내보낸다

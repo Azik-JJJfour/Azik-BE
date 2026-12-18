@@ -10,6 +10,8 @@ from app.db import connect, init_schema, today
 from app.main import app
 from app.seed import seed
 
+real_translate = ai_module.translate  # conftest가 가짜로 바꾸기 전의 진짜 함수
+
 
 @pytest.fixture(scope="module")
 def ctx():
@@ -242,3 +244,33 @@ def test_official_faculty_menus_are_main(ctx):
 def test_translate_prompt_explains_basic():
     rule = ai_module.TRANSLATE_PROMPT["menu"]
     assert "basic" in rule and "깍두기 → true" in rule and "김치볶음밥 → false" in rule
+
+
+def test_multiline_notice_is_translated_as_one(ctx, monkeypatch):
+    """공지 입력칸은 줄바꿈이 된다. AI에는 글마다 한 줄로 물으므로, 줄바꿈이 있는 글도 한 줄로 보내고 원문에 번역을 붙인다"""
+    c, cafs = ctx
+    monkeypatch.setattr(ai_module, "translate", real_translate)
+    monkeypatch.setattr(ai_module, "_ask", lambda contents, *_: ai_module._Translations(
+        items=[ai_module.Translation(ko=line, en=f"en:{line}", zh="zh", ja="ja") for line in contents.split("\n")]))
+    notice = "오늘 점심은\n13시에 마감해요"
+    c.post("/api/owner/notices", json={"meal_type": "lunch", "content": notice}, headers=cafs["6호관"]["auth"])
+    shown = next(n for n in six_lunch(c, "en")["notices"] if n["content"] == notice)
+    assert shown["content_tr"] == "en:오늘 점심은 13시에 마감해요"
+
+
+@pytest.mark.parametrize("kind, answer", [
+    ("text", []),  # 답에서 그 글이 빠졌다 (AI가 오타를 고쳐 돌려주면 원문과 달라 버려진다)
+    ("menu", [ai_module.Translation(ko="새메뉴", en="New", zh="新", ja="新")]),  # 로마자·기본 반찬 여부가 비었다
+])
+def test_text_ai_left_out_is_not_asked_on_every_view(ctx, monkeypatch, kind, answer):
+    """AI가 답했는데도 덜 채워진 글은 화면을 열 때마다 다시 묻지 않고 RETRY_S 뒤에 다시 맡긴다 (볼 때마다 요금이 든다)"""
+    calls, clock = [], [1000.0]
+    monkeypatch.setattr(ai_module, "translate", lambda texts, _: calls.append(texts) or answer)
+    monkeypatch.setattr(i18n, "_retry_at", {})
+    monkeypatch.setattr(i18n, "monotonic", lambda: clock[0])
+    for _ in range(5):
+        i18n.ensure(["새메뉴"], kind)
+    assert len(calls) == 1
+    clock[0] += i18n.RETRY_S
+    i18n.ensure(["새메뉴"], kind)
+    assert len(calls) == 2
