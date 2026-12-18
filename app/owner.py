@@ -6,12 +6,12 @@ import logging
 import os
 import secrets
 import time
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated, Literal
 
 import bcrypt
 import boto3
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -349,16 +349,42 @@ def delete_photo(photo_id: int, cafeteria=Depends(current_cafeteria), db=DB):
     return Response(status_code=204)
 
 
+MAX_FEEDBACK_PERIOD = 31  # 기간 조회로 한 번에 볼 수 있는 날 수
+
+
 @router.get("/feedbacks")
-def my_feedbacks(cafeteria=Depends(current_cafeteria), db=DB):
-    """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 오늘 처음 본 것."""
+def my_feedbacks(
+    days: int | None = Query(None, ge=1, le=7, description="최근 며칠 치. 안 보내면 1(오늘)"),
+    start: date | None = Query(None, alias="from"),
+    end: date | None = Query(None, alias="to"),
+    cafeteria=Depends(current_cafeteria),
+    db=DB,
+):
+    """관리자가 반영으로 고른 내 식당 의견 중 아직 못 본 것 + 최근 days일(오늘 포함) 안에 처음 본 것.
+    from과 to를 주면 학생이 쓴 날이 그 기간인 의견을 돌려주고, '봤음'(shown_at)은 적지 않는다."""
+    by_period = bool(start or end)
+    if by_period:
+        if days is not None:
+            raise HTTPException(400, "기간(from, to)과 days는 함께 쓸 수 없어요. 하나만 골라 주세요.")
+        if not (start and end):
+            raise HTTPException(400, "시작일(from)과 종료일(to)을 모두 보내 주세요.")
+        if start > end:
+            raise HTTPException(400, "시작일이 종료일보다 늦어요. 날짜를 다시 확인해 주세요.")
+        if (end - start).days >= MAX_FEEDBACK_PERIOD:
+            raise HTTPException(400, f"한 번에 {MAX_FEEDBACK_PERIOD}일까지만 볼 수 있어요. 기간을 줄여 주세요.")
+    else:
+        end = today()
+        start = end - timedelta(days=(days or 1) - 1)
     sheets.sync(db)
     mine = "cafeteria_id = %(cid)s AND kind = 'cafeteria' AND status = 'accepted'"
-    p = {"cid": cafeteria["id"], "today": today()}
-    db.execute(f"UPDATE feedbacks SET shown_at = now() WHERE {mine} AND shown_at IS NULL", p)
-    # DB 시간대가 한국 시간이라 shown_at::date가 한국 날짜다
+    p = {"cid": cafeteria["id"], "start": start, "end": end}
+    if not by_period:
+        db.execute(f"UPDATE feedbacks SET shown_at = now() WHERE {mine} AND shown_at IS NULL", p)
+    # DB 시간대가 한국 시간이라 ::date가 한국 날짜다
+    day = "created_at::date" if by_period else "shown_at::date"
     return db.execute(
-        f"SELECT id, meal_type, content, created_at FROM feedbacks WHERE {mine} AND shown_at::date = %(today)s ORDER BY created_at, id", p
+        f"""SELECT id, meal_type, content, created_at, shown_at FROM feedbacks
+            WHERE {mine} AND {day} BETWEEN %(start)s AND %(end)s ORDER BY created_at, id""", p
     ).fetchall()
 
 # ---------- 운영진(JBOB 팀)에게 요청 ----------
