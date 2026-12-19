@@ -383,8 +383,23 @@ def test_feedback_saved_as_pending(ctx):
     body = {"kind": "cafeteria", "cafeteria_id": cafs["6호관"]["id"], "meal_type": "lunch", "content": "맛있어요", "source": "web"}
     r = c.post("/api/feedbacks", json=body)
     assert r.status_code == 201
-    assert r.json() == {"id": r.json()["id"], "status": "pending"}
+    assert r.json() == {"id": r.json()["id"], "status": "pending", "edit_key": r.json()["edit_key"]}
     assert c.post("/api/feedbacks", json={"kind": "service", "content": "다크모드 주세요", "source": "mcp"}).status_code == 201
+
+
+def test_feedback_replaces_only_with_its_key(ctx, sheet):
+    """고친 평가: 그때 받은 수정 열쇠가 맞아야 앞 의견을 내린다. 같은 끼니에 다른 학생이 보낸 의견은 그대로 둔다 (#111)"""
+    c, cafs = ctx
+    body = {"kind": "cafeteria", "cafeteria_id": cafs["6호관"]["id"], "meal_type": "lunch", "content": "맛있어요", "source": "web"}
+    mine = c.post("/api/feedbacks", json=body).json()
+    other = c.post("/api/feedbacks", json=body).json()
+    assert mine["edit_key"] != other["edit_key"]
+    wrong = c.post("/api/feedbacks", json=body | {"replaces": {"id": other["id"], "edit_key": mine["edit_key"]}})
+    assert wrong.status_code == 201 and status_of(other["id"]) == "pending"  # 남의 번호에 내 열쇠: 내리지 않는다
+    fixed = c.post("/api/feedbacks", json=body | {"content": "짰어요", "replaces": {"id": mine["id"], "edit_key": mine["edit_key"]}})
+    assert fixed.status_code == 201
+    assert status_of(mine["id"]) == "replaced" and status_of(fixed.json()["id"]) == "pending"
+    assert [r[7] for r in sheet.tabs["학생의견"] if r[0] == str(mine["id"]) or r[0] == mine["id"]] == ["수정됨"]
 
 
 def test_feedback_is_saved_before_sheet_is_written(ctx, monkeypatch):

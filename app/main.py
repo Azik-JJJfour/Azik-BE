@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import secrets
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Literal
@@ -209,12 +210,18 @@ FEEDBACK_TOTAL_PER_DAY = int(os.environ.get("FEEDBACK_TOTAL_PER_DAY", "300"))  #
 CHAT_TOTAL_PER_DAY = int(os.environ.get("CHAT_TOTAL_PER_DAY", "500"))
 
 
+class Replaces(BaseModel):
+    id: int
+    edit_key: str = Field(min_length=1, max_length=100)
+
+
 class Feedback(BaseModel):
     kind: Literal["cafeteria", "service"]
     cafeteria_id: int | None = None
     meal_type: MealType | None = None
     content: str = Field(min_length=1, max_length=1000)
     source: Literal["web", "mcp"]
+    replaces: Replaces | None = None  # 고친 평가면 앞 의견 번호와 그때 받은 수정 열쇠
 
     @model_validator(mode="after")
     def cafeteria_needs_id(self):
@@ -233,18 +240,29 @@ def create_feedback(body: Feedback, tasks: BackgroundTasks, db=DB):
     db.commit()  # AI 판단을 기다리는 동안(최대 수십 초) 트랜잭션을 열어 두지 않는다
     # 욕설·인신공격이면 blocked로 기록만 남긴다. AI가 응답하지 않으면 pending (사람이 시트에서 한 번 더 본다)
     status = "blocked" if ai.is_abusive(body.content) else "pending"
+    # 로그인이 없으니 이 열쇠를 가진 브라우저만 이 의견을 고칠 수 있다 (번호만으로는 남의 의견을 내릴 수 없게)
+    edit_key = secrets.token_urlsafe(16)
     row = db.execute(
-        """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status)
-           VALUES (%(kind)s, %(cafeteria_id)s, %(meal_type)s, %(content)s, %(source)s, %(status)s) RETURNING id""",
-        body.model_dump() | {"status": status},
+        """INSERT INTO feedbacks (kind, cafeteria_id, meal_type, content, source, status, edit_key)
+           VALUES (%(kind)s, %(cafeteria_id)s, %(meal_type)s, %(content)s, %(source)s, %(status)s, %(edit_key)s) RETURNING id""",
+        body.model_dump(exclude={"replaces"}) | {"status": status, "edit_key": edit_key},
     ).fetchone()
+    # 고친 평가면 앞 의견을 내린다. 열쇠가 틀리거나 이미 내린 의견이면 그대로 둔다 (새 의견은 그대로 받는다)
+    if body.replaces:
+        old = db.execute(
+            """UPDATE feedbacks SET status = 'replaced', reviewed_at = now(), sheet_stale = true
+               WHERE id = %s AND edit_key = %s AND status <> 'replaced' RETURNING id, kind""",
+            (body.replaces.id, body.replaces.edit_key),
+        ).fetchone()
+        if old:
+            tasks.add_task(sheets.set_status, old["id"], "replaced", old["kind"])
     # 시트에는 답을 보낸 뒤에 쓴다 (학생이 시트 연결을 기다리지 않게)
     saved = db.execute(f"{sheets.ROW_SQL} WHERE f.id = %s", (row["id"],)).fetchone()
     tasks.add_task(sheets.append, [saved])
     # 디스코드에도 바로 알린다. 욕설로 막힌 의견도 '차단됨'을 붙여 보낸다 (잘못 막혔으면 시트에서 상태를 바꾼다)
     tasks.add_task(discord.notify, saved)
     # 차단돼도 똑같이 pending으로 답한다 (알려주면 표현만 바꿔 다시 보내기 쉬워서)
-    return {"id": row["id"], "status": "pending"}
+    return {"id": row["id"], "status": "pending", "edit_key": edit_key}
 
 
 class PushSubscription(BaseModel):
