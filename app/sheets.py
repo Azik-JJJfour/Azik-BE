@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 # 의견 종류 → 시트 아래 탭 이름. 시트의 탭 이름과 글자 하나까지 같아야 한다
 TABS = {"cafeteria": "학생의견", "service": "학생서비스의견"}
 
-LABELS = {"pending": "대기", "blocked": "차단", "held": "보류", "accepted": "반영"}
+LABELS = {"pending": "대기", "blocked": "차단", "held": "보류", "accepted": "반영", "replaced": "수정됨"}
 STATUSES = {v: k for k, v in LABELS.items()}
 
 # 식당 요청: 탭 · 종류 · 상태 글자
