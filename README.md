@@ -1,6 +1,26 @@
-# J4 백엔드
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Azik-JJJfour/.github/main/profile/images/hero.png" alt="JBOB" width="560">
+</p>
 
-제주대 식당 메뉴 품절 확인 서비스의 서버 (Python FastAPI + PostgreSQL).
+# Azik-BE
+
+**JBOB의 서버**입니다. JBOB은 제주대 학생식당 네 곳의 오늘 메뉴, 품절, 대체 메뉴를 식당이 직접 올리고 학생이 바로 보는 서비스예요.
+서비스 소개와 전체 구조는 [조직 README](https://github.com/Azik-JJJfour)에 있습니다.
+
+| 저장소 | 하는 일 |
+|---|---|
+| [Azik-FE](https://github.com/Azik-JJJfour/Azik-FE) | 학생·식당 웹 화면, Claude 대화 속 JBOB 카드 |
+| **Azik-BE** (여기) | 메뉴·품절·의견 API, AI 연동, 운영 도구, 서버 배포 |
+| [Azik-MCP](https://github.com/Azik-JJJfour/Azik-MCP) | Claude·ChatGPT 같은 AI 앱이 JBOB을 부르는 MCP 서버 |
+
+Python FastAPI + PostgreSQL. 하는 일:
+
+- 식당별 메뉴·품절·긴급 공지·배식 사진(S3 + CloudFront), 끼니별 운영 시간
+- 식당 로그인(식당 전용 링크 + PIN), 주간 식단표 사진을 AI로 읽어 메뉴 초안 만들기
+- JBOB 채팅(하루 한도, 봇 확인), 메뉴 이름 번역, 학생 의견 욕설 필터 (Claude 또는 Gemini)
+- 학생 의견·평가를 디스코드(반영·보류·차단 버튼)와 구글 시트로 운영진에게 보내기, 식당 리포트
+- 푸시 알림(Firebase), 자동 배포·DB 백업 ([`deploy/`](deploy/README.md))
+
 설계 문서: [`docs/api-spec.md`](docs/api-spec.md), [`docs/db-schema.md`](docs/db-schema.md)
 
 ## 처음 한 번
@@ -9,7 +29,7 @@
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 createdb azik            # 로컬 PostgreSQL 15 이상
-.venv/bin/python -m app.seed   # 식당 3곳 + 고정 메뉴. 식당 링크와 PIN이 출력되니 꼭 적어둘 것 (다시 실행하면 위치·운영 시간만 맞춤)
+.venv/bin/python -m app.seed   # 식당 4곳 + 고정 메뉴. 식당 링크와 PIN이 출력되니 꼭 적어둘 것 (다시 실행하면 위치·운영 시간만 맞춤)
 ```
 
 다른 DB를 쓰려면 `DATABASE_URL` 환경변수를 준다. 예: `DATABASE_URL=postgresql://user:pw@host/azik`
