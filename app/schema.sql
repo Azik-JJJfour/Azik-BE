@@ -220,3 +220,8 @@ WITH made AS (
 UPDATE feedbacks f SET report_id = m.id FROM made m
 WHERE f.cafeteria_id = m.cafeteria_id AND f.meal_type = m.meal_type AND f.created_at::date = m.date
   AND f.kind = 'cafeteria' AND f.status = 'accepted' AND f.report_id IS NULL;
+
+-- 학생이 고친 평가 (#111): 보낼 때 돌려준 수정 열쇠가 맞아야 앞 의견을 replaced로 내린다
+ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS edit_key text;
+ALTER TABLE feedbacks DROP CONSTRAINT IF EXISTS feedbacks_status_check;
+ALTER TABLE feedbacks ADD CONSTRAINT feedbacks_status_check CHECK (status IN ('pending', 'blocked', 'held', 'accepted', 'replaced'));

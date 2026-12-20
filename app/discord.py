@@ -30,10 +30,10 @@ AGENT = "DiscordBot (https://github.com/Azik-JJJfour/Azik-BE, 1.0)"
 
 # 버튼: (상태, 글자, 디스코드 버튼 색 3=초록 2=회색 4=빨강)
 BUTTONS = [("accepted", "반영", 3), ("held", "보류", 2), ("blocked", "차단", 4)]
-MARKS = {"pending": "⏳ 대기", "accepted": "✅ 반영", "held": "⏸️ 보류", "blocked": "🚫 차단"}
+MARKS = {"pending": "⏳ 대기", "accepted": "✅ 반영", "held": "⏸️ 보류", "blocked": "🚫 차단", "replaced": "✏️ 학생이 고침"}
 
 
-COLORS = {"pending": 0xF5A623, "accepted": 0x2EA043, "held": 0x8B949E, "blocked": 0xDA3633}  # 카드 왼쪽 띠 색
+COLORS = {"pending": 0xF5A623, "accepted": 0x2EA043, "held": 0x8B949E, "blocked": 0xDA3633, "replaced": 0x8B949E}  # 카드 왼쪽 띠 색
 
 # 식당 요청 카드의 버튼과 상태 표시
 REQUEST_BUTTONS = [("open", "접수", 2), ("doing", "처리 중", 1), ("done", "완료", 3)]
