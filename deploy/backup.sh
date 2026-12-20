@@ -9,3 +9,5 @@ out="$dir/azik-$(date +%Y%m%d-%H%M%S).dump"
 docker exec azik-db-1 pg_dump -U azik -Fc azik > "$out.part"
 mv "$out.part" "$out"
 find "$dir" -name 'azik-*.dump' -mtime +7 -delete
+# 만든 파일 경로. 배포가 실패하면 auto_deploy.py 가 이 파일로 DB를 되돌린다
+echo "$out"

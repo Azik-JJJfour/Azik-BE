@@ -268,6 +268,7 @@ def read_image(image: UploadFile) -> tuple[bytes, str, str]:
 
 
 MAX_PARSE_IMAGES = 10  # 1호관은 끼니마다 사진 한 장이라 한 주치를 한 번에 올리지는 않는다
+# 이 값이나 MAX_PHOTO_BYTES를 바꾸면 deploy/Caddyfile의 메뉴판 읽기 크기 한도(장 수 × 장당 크기보다 조금 크게)도 같이 바꾼다
 
 
 @router.post("/menus/parse")
